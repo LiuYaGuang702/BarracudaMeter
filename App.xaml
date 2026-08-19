@@ -1,0 +1,14 @@
+<Application x:Class="BarracudaXControl.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             ShutdownMode="OnExplicitShutdown">
+    <Application.Resources>
+        <SolidColorBrush x:Key="MeterSurfaceBrush" Color="#171B18" />
+        <SolidColorBrush x:Key="MeterBorderBrush" Color="#2A312B" />
+        <SolidColorBrush x:Key="MeterTextBrush" Color="#F3F6F3" />
+        <SolidColorBrush x:Key="MeterMutedBrush" Color="#969E96" />
+        <SolidColorBrush x:Key="MeterTrackBrush" Color="#303630" />
+        <SolidColorBrush x:Key="MeterIconSurfaceBrush" Color="#203622" />
+        <SolidColorBrush x:Key="MeterAccentBrush" Color="#44D62C" />
+    </Application.Resources>
+</Application>
