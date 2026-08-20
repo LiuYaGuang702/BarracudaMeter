@@ -1,4 +1,4 @@
-# Barracuda Meter
+# Razer Barracuda X Meter
 
 梭鱼 X 电量助手是一个非官方的 Windows 托盘工具，专门监控 Razer Barracuda X 2022 在
 USB 2.4G 模式下的真实电量和充电状态。它不提供 EQ、蓝牙管理、音频切换、固件更新或
