@@ -12,7 +12,9 @@ namespace BarracudaXControl
 
     internal static class HeadsetConnectionProbe
     {
-        private static readonly object DeviceLock = new object();
+        // DLL 初始化和后续原生 SOC 查询必须共享同一把锁。音频轮询只能在完整电量
+        // 事务结束后进入，避免在两个阶段中间重新打开 HID，抢走 0x21 响应。
+        internal static readonly object DeviceLock = new object();
 
         public static HeadsetLinkSnapshot Read()
         {

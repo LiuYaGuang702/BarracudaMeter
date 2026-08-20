@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -20,6 +21,7 @@ namespace BarracudaXControl
                 TestBatterySmoother();
                 TestNotificationTracker();
                 TestTrayIcon();
+                TestAutomaticAudioSwitching();
                 File.WriteAllText(outputPath, "SELF_TEST=PASS", Encoding.UTF8);
             }
             catch (Exception ex)
@@ -56,6 +58,47 @@ namespace BarracudaXControl
             catch (Exception ex)
             {
                 lines.AppendLine("DEVICE_TEST=FAIL");
+                lines.AppendLine(ex.ToString());
+            }
+            File.WriteAllText(outputPath, lines.ToString(), Encoding.UTF8);
+        }
+
+        /// <summary>
+        /// 枚举当前 Windows 活动播放端点并记录识别结果。此入口不调用
+        /// SetDefaultEndpoint，因此不会改变当前扬声器、耳机或通信设备。
+        /// </summary>
+        public static void RunAudioDeviceReadOnly(string outputPath)
+        {
+            var lines = new StringBuilder();
+            try
+            {
+                var backend = new WindowsAudioEndpointBackend();
+                IList<AudioEndpointInfo> endpoints = backend.GetActiveRenderEndpoints();
+                lines.AppendLine("ACTIVE_ENDPOINT_COUNT=" + endpoints.Count);
+                int index = 0;
+                foreach (AudioEndpointInfo endpoint in endpoints)
+                {
+                    lines.AppendLine(
+                        "ENDPOINT_" + index + "=" + endpoint.DisplayName +
+                        "|USB=" + endpoint.IsBarracudaUsb +
+                        "|BT_STEREO=" + endpoint.IsBarracudaBluetoothStereo +
+                        "|HANDS_FREE=" + endpoint.IsBluetoothHandsFree);
+                    index++;
+                }
+                lines.AppendLine(
+                    "DEFAULT_CONSOLE=" +
+                    backend.GetDefaultRenderEndpointId(AudioEndpointRole.Console));
+                lines.AppendLine(
+                    "DEFAULT_MULTIMEDIA=" +
+                    backend.GetDefaultRenderEndpointId(AudioEndpointRole.Multimedia));
+                lines.AppendLine(
+                    "DEFAULT_COMMUNICATIONS=" +
+                    backend.GetDefaultRenderEndpointId(AudioEndpointRole.Communications));
+                lines.AppendLine("AUDIO_DEVICE_TEST=PASS");
+            }
+            catch (Exception ex)
+            {
+                lines.AppendLine("AUDIO_DEVICE_TEST=FAIL");
                 lines.AppendLine(ex.ToString());
             }
             File.WriteAllText(outputPath, lines.ToString(), Encoding.UTF8);
@@ -127,6 +170,206 @@ namespace BarracudaXControl
             using (System.Drawing.Icon icon = TrayIconRenderer.Create(state))
             {
                 Assert(icon != null && icon.Width > 0 && icon.Height > 0, "托盘图标生成失败");
+            }
+        }
+
+        /// <summary>
+        /// 使用内存中的假播放设备验证自动切换，不调用 Windows PolicyConfig，
+        /// 因而离线自检绝不会改变用户当前的声音输出。
+        /// </summary>
+        private static void TestAutomaticAudioSwitching()
+        {
+            TestAudioConnectAndRestore();
+            TestAudioManualOverride();
+            TestAudioHandsFreeExclusion();
+        }
+
+        /// <summary>连接时切到 2.4G，断开时恢复三个角色原来的扬声器。</summary>
+        private static void TestAudioConnectAndRestore()
+        {
+            FakeAudioEndpointBackend backend = CreateAudioBackend();
+            var settings = new MeterSettings { AutoSwitchAudioDevice = true };
+            var switcher = new AutomaticAudioSwitcher(backend);
+
+            AutomaticAudioSwitchResult connected = switcher.Poll(true, settings);
+            Assert(connected.OutputChanged, "耳机连接后没有切换音频输出");
+            Assert(settings.AudioSwitchSessionActive, "自动切换没有保存恢复现场");
+            AssertAllAudioRoles(backend, "usb");
+
+            backend.SetEndpointActive("usb", false);
+            AutomaticAudioSwitchResult disconnected = switcher.Poll(false, settings);
+            Assert(disconnected.OutputChanged, "耳机断开后没有恢复原音频设备");
+            Assert(!settings.AudioSwitchSessionActive, "恢复后没有清理音频会话");
+            AssertAllAudioRoles(backend, "speaker");
+        }
+
+        /// <summary>
+        /// 用户主动切回显示器后，后续轮询必须保持显示器，直到耳机断开重连。
+        /// 这是避免程序每 2.5 秒把声音抢回耳机的核心回归测试。
+        /// </summary>
+        private static void TestAudioManualOverride()
+        {
+            FakeAudioEndpointBackend backend = CreateAudioBackend();
+            var settings = new MeterSettings { AutoSwitchAudioDevice = true };
+            var switcher = new AutomaticAudioSwitcher(backend);
+            switcher.Poll(true, settings);
+
+            backend.SetDefaultForTest(AudioEndpointRole.Console, "monitor");
+            backend.SetDefaultForTest(AudioEndpointRole.Multimedia, "monitor");
+            backend.SetDefaultForTest(AudioEndpointRole.Communications, "monitor");
+            switcher.Poll(true, settings);
+            switcher.Poll(true, settings);
+
+            Assert(settings.AudioSwitchManualOverrideActive, "没有记录用户手动切换");
+            Assert(!settings.AudioSwitchSessionActive, "手动切换后仍保留接管会话");
+            AssertAllAudioRoles(backend, "monitor");
+
+            // 断开会清除手动覆盖锁；再次连接时自动切换恢复工作。
+            backend.SetEndpointActive("usb", false);
+            switcher.Poll(false, settings);
+            backend.SetEndpointActive("usb", true);
+            switcher.Poll(true, settings);
+            Assert(!settings.AudioSwitchManualOverrideActive, "断开后没有清除手动覆盖锁");
+            AssertAllAudioRoles(backend, "usb");
+        }
+
+        /// <summary>免提端点音质较低，只有它在线时不得自动切换。</summary>
+        private static void TestAudioHandsFreeExclusion()
+        {
+            FakeAudioEndpointBackend backend = CreateAudioBackend();
+            backend.SetEndpointActive("usb", false);
+            backend.SetEndpointActive("handsfree", true);
+            var settings = new MeterSettings { AutoSwitchAudioDevice = true };
+            var switcher = new AutomaticAudioSwitcher(backend);
+
+            switcher.Poll(false, settings);
+            Assert(!settings.AudioSwitchSessionActive, "错误接管了 Hands-Free 端点");
+            AssertAllAudioRoles(backend, "speaker");
+        }
+
+        /// <summary>构造测试使用的扬声器、显示器、2.4G 和免提播放端点。</summary>
+        private static FakeAudioEndpointBackend CreateAudioBackend()
+        {
+            var backend = new FakeAudioEndpointBackend();
+            backend.AddEndpoint("speaker", "Realtek Speakers", true);
+            backend.AddEndpoint("monitor", "NVIDIA HDMI Monitor", true);
+            backend.AddEndpoint(
+                "usb",
+                "Razer Barracuda X 2.4 USB VID_1532&PID_0552",
+                true);
+            backend.AddEndpoint(
+                "handsfree",
+                "Razer Barracuda X (BT) Hands-Free BTHHFENUM",
+                false);
+            backend.SetDefaultForTest(AudioEndpointRole.Console, "speaker");
+            backend.SetDefaultForTest(AudioEndpointRole.Multimedia, "speaker");
+            backend.SetDefaultForTest(AudioEndpointRole.Communications, "speaker");
+            return backend;
+        }
+
+        /// <summary>确认普通、多媒体和通信三个 Windows 角色均指向期望端点。</summary>
+        private static void AssertAllAudioRoles(
+            FakeAudioEndpointBackend backend,
+            string expectedEndpointId)
+        {
+            foreach (AudioEndpointRole role in new[]
+            {
+                AudioEndpointRole.Console,
+                AudioEndpointRole.Multimedia,
+                AudioEndpointRole.Communications
+            })
+            {
+                Assert(
+                    string.Equals(
+                        backend.GetDefaultRenderEndpointId(role),
+                        expectedEndpointId,
+                        StringComparison.OrdinalIgnoreCase),
+                    "音频角色 " + role + " 没有指向 " + expectedEndpointId);
+            }
+        }
+
+        /// <summary>
+        /// 仅供单元测试的内存后端。它实现与 Windows 后端相同的接口，但不会调用 COM。
+        /// </summary>
+        private sealed class FakeAudioEndpointBackend : IAudioEndpointBackend
+        {
+            private readonly List<AudioEndpointInfo> endpoints =
+                new List<AudioEndpointInfo>();
+            private readonly Dictionary<AudioEndpointRole, string> defaults =
+                new Dictionary<AudioEndpointRole, string>();
+
+            public IList<AudioEndpointInfo> GetActiveRenderEndpoints()
+            {
+                var active = new List<AudioEndpointInfo>();
+                foreach (AudioEndpointInfo endpoint in endpoints)
+                {
+                    if (endpoint.IsActive)
+                    {
+                        active.Add(endpoint);
+                    }
+                }
+                return active;
+            }
+
+            public string GetDefaultRenderEndpointId(AudioEndpointRole role)
+            {
+                string endpointId;
+                return defaults.TryGetValue(role, out endpointId)
+                    ? endpointId
+                    : string.Empty;
+            }
+
+            public void SetDefaultRenderEndpoint(
+                string endpointId,
+                AudioEndpointRole role)
+            {
+                if (!IsEndpointActive(endpointId))
+                {
+                    throw new InvalidOperationException("测试端点未激活：" + endpointId);
+                }
+                defaults[role] = endpointId;
+            }
+
+            public bool IsEndpointActive(string endpointId)
+            {
+                foreach (AudioEndpointInfo endpoint in endpoints)
+                {
+                    if (endpoint.IsActive && string.Equals(
+                        endpoint.Id,
+                        endpointId,
+                        StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            public void AddEndpoint(string id, string searchText, bool active)
+            {
+                endpoints.Add(new AudioEndpointInfo
+                {
+                    Id = id,
+                    DisplayName = searchText,
+                    SearchText = searchText,
+                    IsActive = active
+                });
+            }
+
+            public void SetEndpointActive(string id, bool active)
+            {
+                foreach (AudioEndpointInfo endpoint in endpoints)
+                {
+                    if (string.Equals(endpoint.Id, id, StringComparison.OrdinalIgnoreCase))
+                    {
+                        endpoint.IsActive = active;
+                    }
+                }
+            }
+
+            public void SetDefaultForTest(AudioEndpointRole role, string endpointId)
+            {
+                defaults[role] = endpointId;
             }
         }
 

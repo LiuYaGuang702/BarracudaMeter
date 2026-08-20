@@ -87,53 +87,59 @@ namespace BarracudaXControl
         {
             try
             {
-                HeadsetLinkSnapshot link = HeadsetConnectionProbe.Read();
-                if (!link.ReceiverConnected || !link.HeadsetConnected)
+                // 从 DLL 初始化、连接确认到真实 SOC 查询必须作为一个不可穿插的事务。
+                // HeadsetConnectionProbe.Read 内部会重入同一把 Monitor 锁，这是 C# 支持的；
+                // 音频轮询线程则会等待整个电量事务结束后再读取连接状态。
+                lock (HeadsetConnectionProbe.DeviceLock)
                 {
-                    smoother.Reset();
-                    chargingMonitor.ResetObservedStatus();
-                    lock (stateLock)
+                    HeadsetLinkSnapshot link = HeadsetConnectionProbe.Read();
+                    if (!link.ReceiverConnected || !link.HeadsetConnected)
                     {
-                        state.ReceiverConnected = link.ReceiverConnected;
-                        state.HeadsetConnected = false;
-                        state.BatteryAvailable = false;
-                        state.RawBatteryPercent = -1;
-                        state.DisplayBatteryPercent = -1;
-                        state.ChargingStatus = ChargingStatus.Unknown;
-                        state.ConsecutiveFailures = 0;
-                    }
-                    return;
-                }
-
-                int rawPercent;
-                bool batteryRead = chargingMonitor.TryReadBatteryPercent(out rawPercent);
-                lock (stateLock)
-                {
-                    state.ReceiverConnected = true;
-                    state.ChargingStatus = chargingMonitor.CurrentStatus;
-
-                    if (batteryRead)
-                    {
-                        // 真实 SOC 响应只能来自已连接且可通信的耳机，因此它同时
-                        // 是原生 HID 方案下最可靠的耳机在线确认。
-                        state.HeadsetConnected = true;
-                        state.RawBatteryPercent = rawPercent;
-                        state.DisplayBatteryPercent = smoother.AddSample(rawPercent);
-                        state.BatteryAvailable = true;
-                        state.ConsecutiveFailures = 0;
-                        state.LastSuccessfulUpdate = DateTime.Now;
-                    }
-                    else
-                    {
-                        // 连接探测已经确认接收器和耳机在线；SOC 查询失败只代表
-                        // 当前电量不可用，不能把已在线的耳机误报成断开。
-                        state.HeadsetConnected = link.HeadsetConnected;
-                        state.ConsecutiveFailures++;
-                        if (state.ConsecutiveFailures >= FailuresBeforeUnavailable)
+                        smoother.Reset();
+                        chargingMonitor.ResetObservedStatus();
+                        lock (stateLock)
                         {
+                            state.ReceiverConnected = link.ReceiverConnected;
+                            state.HeadsetConnected = false;
                             state.BatteryAvailable = false;
                             state.RawBatteryPercent = -1;
                             state.DisplayBatteryPercent = -1;
+                            state.ChargingStatus = ChargingStatus.Unknown;
+                            state.ConsecutiveFailures = 0;
+                        }
+                        return;
+                    }
+
+                    int rawPercent;
+                    bool batteryRead = chargingMonitor.TryReadBatteryPercent(out rawPercent);
+                    lock (stateLock)
+                    {
+                        state.ReceiverConnected = true;
+                        state.ChargingStatus = chargingMonitor.CurrentStatus;
+
+                        if (batteryRead)
+                        {
+                            // 真实 SOC 响应只能来自已连接且可通信的耳机，因此它同时
+                            // 是原生 HID 方案下最可靠的耳机在线确认。
+                            state.HeadsetConnected = true;
+                            state.RawBatteryPercent = rawPercent;
+                            state.DisplayBatteryPercent = smoother.AddSample(rawPercent);
+                            state.BatteryAvailable = true;
+                            state.ConsecutiveFailures = 0;
+                            state.LastSuccessfulUpdate = DateTime.Now;
+                        }
+                        else
+                        {
+                            // 连接探测已经确认接收器和耳机在线；SOC 查询失败只代表
+                            // 当前电量不可用，不能把已在线的耳机误报成断开。
+                            state.HeadsetConnected = link.HeadsetConnected;
+                            state.ConsecutiveFailures++;
+                            if (state.ConsecutiveFailures >= FailuresBeforeUnavailable)
+                            {
+                                state.BatteryAvailable = false;
+                                state.RawBatteryPercent = -1;
+                                state.DisplayBatteryPercent = -1;
+                            }
                         }
                     }
                 }

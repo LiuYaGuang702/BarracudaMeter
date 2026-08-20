@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Forms;
 using System.Windows.Interop;
@@ -31,6 +32,12 @@ namespace BarracudaXControl
         private ToolStripMenuItem batteryItem;
         private ToolStripMenuItem chargingItem;
         private ToolStripMenuItem lowBatteryItem;
+        private ToolStripMenuItem autoAudioSwitchItem;
+        private readonly AutomaticAudioSwitcher automaticAudioSwitcher =
+            new AutomaticAudioSwitcher();
+        private System.Windows.Threading.DispatcherTimer audioSwitchTimer;
+        private bool audioSwitchPollInProgress;
+        private string lastAudioSwitchError = string.Empty;
 
         protected override void OnStartup(StartupEventArgs e)
         {
@@ -47,6 +54,16 @@ namespace BarracudaXControl
             if (!string.IsNullOrEmpty(deviceTestPath))
             {
                 SelfTests.RunDevice(deviceTestPath);
+                Shutdown();
+                return;
+            }
+
+            string audioDeviceTestPath = FindOutputArgument(
+                e.Args,
+                "--audio-device-test-output=");
+            if (!string.IsNullOrEmpty(audioDeviceTestPath))
+            {
+                SelfTests.RunAudioDeviceReadOnly(audioDeviceTestPath);
                 Shutdown();
                 return;
             }
@@ -128,6 +145,17 @@ namespace BarracudaXControl
             SystemEvents.UserPreferenceChanged += SystemEvents_UserPreferenceChanged;
             monitor.StateChanged += Monitor_StateChanged;
             monitor.Start();
+
+            // 电量保持 30 秒刷新；音频切换只额外读取轻量连接状态，2.5 秒响应耳机开关机。
+            // DispatcherTimer 的 Tick 在 WPF UI 线程执行，真正的 USB 查询会转到后台任务，
+            // 因此官方 DLL 的等待时间不会卡住托盘菜单和浮窗动画。
+            audioSwitchTimer = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(2500)
+            };
+            audioSwitchTimer.Tick += AudioSwitchTimer_Tick;
+            audioSwitchTimer.Start();
+            Dispatcher.BeginInvoke(new Action(PollAudioSwitchAsync));
             ApplyMenuTheme();
             activationThread = new Thread(ActivationLoop)
             {
@@ -230,6 +258,20 @@ namespace BarracudaXControl
                 settings.LowBatteryNotificationsEnabled = lowBatteryItem.Checked;
                 settings.Save();
             };
+            autoAudioSwitchItem = new ToolStripMenuItem("自动切换音频")
+            {
+                CheckOnClick = true,
+                Checked = settings.AutoSwitchAudioDevice
+            };
+            autoAudioSwitchItem.CheckedChanged += delegate
+            {
+                settings.AutoSwitchAudioDevice = autoAudioSwitchItem.Checked;
+                settings.Save();
+
+                // 关闭开关时也必须执行一次状态机，让仍由本程序控制的三个音频角色
+                // 立即恢复到连接耳机前的设备，而不是等耳机真正断开。
+                PollAudioSwitchAsync();
+            };
             ToolStripMenuItem exitItem = new ToolStripMenuItem("退出");
             exitItem.Click += delegate { Shutdown(); };
             trayMenu.Items.Add(connectionItem);
@@ -238,6 +280,7 @@ namespace BarracudaXControl
             trayMenu.Items.Add(new ToolStripSeparator());
             trayMenu.Items.Add(refreshItem);
             trayMenu.Items.Add(lowBatteryItem);
+            trayMenu.Items.Add(autoAudioSwitchItem);
             trayMenu.Items.Add(new ToolStripSeparator());
             trayMenu.Items.Add(exitItem);
         }
@@ -284,6 +327,84 @@ namespace BarracudaXControl
         private void Monitor_StateChanged(object sender, MeterStateChangedEventArgs e)
         {
             Dispatcher.BeginInvoke(new Action<MeterState>(ApplyState), e.State);
+        }
+
+        /// <summary>
+        /// 音频定时器只负责启动一次异步轮询。上一轮未完成时跳过本轮，避免 USB 查询堆积。
+        /// </summary>
+        private void AudioSwitchTimer_Tick(object sender, EventArgs e)
+        {
+            PollAudioSwitchAsync();
+        }
+
+        /// <summary>
+        /// 读取真实 2.4G 连接状态，再让自动切换状态机决定接管、恢复或尊重手动选择。
+        /// </summary>
+        private async void PollAudioSwitchAsync()
+        {
+            if (shuttingDown || audioSwitchPollInProgress || settings == null)
+            {
+                return;
+            }
+
+            // 功能关闭且没有遗留恢复现场时完全停止查询，避免不必要地访问接收器。
+            if (!settings.AutoSwitchAudioDevice &&
+                !settings.AudioSwitchSessionActive &&
+                !settings.AudioSwitchManualOverrideActive)
+            {
+                return;
+            }
+
+            audioSwitchPollInProgress = true;
+            try
+            {
+                HeadsetLinkSnapshot link = await Task.Run(
+                    delegate { return HeadsetConnectionProbe.Read(); });
+                bool usbHeadsetConnected =
+                    link.ReceiverConnected && link.HeadsetConnected;
+
+                // await 后回到 WPF Dispatcher，PolicyConfig COM 调用因此在 STA UI 线程执行。
+                AutomaticAudioSwitchResult result = automaticAudioSwitcher.Poll(
+                    usbHeadsetConnected,
+                    settings);
+                if (result.SettingsChanged)
+                {
+                    settings.Save();
+                }
+
+                // 自动切换失败不能影响电量监控；相同错误只通知一次，避免每轮弹窗。
+                if (!string.IsNullOrWhiteSpace(result.ErrorMessage))
+                {
+                    if (!string.Equals(
+                        lastAudioSwitchError,
+                        result.ErrorMessage,
+                        StringComparison.Ordinal))
+                    {
+                        lastAudioSwitchError = result.ErrorMessage;
+                        if (trayIcon != null)
+                        {
+                            trayIcon.ShowBalloonTip(
+                                3500,
+                                "梭鱼 X",
+                                result.ErrorMessage,
+                                ToolTipIcon.Warning);
+                        }
+                    }
+                }
+                else
+                {
+                    lastAudioSwitchError = string.Empty;
+                }
+            }
+            catch (Exception ex)
+            {
+                // async void 事件中的异常不能向 Dispatcher 泄漏，否则会结束整个托盘程序。
+                lastAudioSwitchError = "自动切换音频失败：" + ex.Message;
+            }
+            finally
+            {
+                audioSwitchPollInProgress = false;
+            }
         }
 
         private void ApplyState(MeterState state)
@@ -354,6 +475,12 @@ namespace BarracudaXControl
         protected override void OnExit(ExitEventArgs e)
         {
             shuttingDown = true;
+            if (audioSwitchTimer != null)
+            {
+                audioSwitchTimer.Stop();
+                audioSwitchTimer.Tick -= AudioSwitchTimer_Tick;
+                audioSwitchTimer = null;
+            }
             if (activationEvent != null)
             {
                 activationEvent.Set();

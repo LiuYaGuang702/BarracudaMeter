@@ -21,3 +21,4 @@ _builddeps/
 
 # The root AWToolLIB2.dll is intentionally tracked because the project owner
 # explicitly requested it; generated copies remain excluded with release-x86/.
+release-audio-switch-x86/

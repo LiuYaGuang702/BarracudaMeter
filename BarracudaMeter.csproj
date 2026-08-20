@@ -57,6 +57,7 @@
     <Compile Include="App.xaml.cs">
       <DependentUpon>App.xaml</DependentUpon>
     </Compile>
+    <Compile Include="WindowsAudioDeviceManager.cs" />
     <Compile Include="BatteryMonitorService.cs" />
     <Compile Include="BatterySampleSmoother.cs" />
     <Compile Include="HeadsetConnectionProbe.cs" />
