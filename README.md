@@ -66,9 +66,7 @@ EQ、蓝牙管理、固件更新或其他耳机设置。
 
 ## 安装与使用
 
-### 给别人使用：便携版（推荐）
-
-发布时只需把 `BarracudaMeter-portable-x86.zip` 发给对方。对方解压后双击
+解压后双击
 `Start-BarracudaMeter.cmd` 即可运行，不需要打开源码目录，也不需要安装 Visual Studio
 或 MSBuild。便携包只包含运行所需的 EXE、`AWToolLIB2.dll`、启动入口和极简说明。
 
