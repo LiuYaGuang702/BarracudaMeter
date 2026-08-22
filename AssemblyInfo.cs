@@ -6,7 +6,6 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyCompany("Personal")]
 [assembly: AssemblyProduct("Barracuda Meter")]
 [assembly: AssemblyCopyright("Personal use")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 [assembly: ComVisible(false)]
-

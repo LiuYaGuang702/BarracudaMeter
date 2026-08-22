@@ -1,5 +1,7 @@
 using System;
 using System.Drawing;
+using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -71,23 +73,57 @@ namespace BarracudaXControl
             string uiTestPath = FindOutputArgument(e.Args, "--ui-test-output=");
             if (!string.IsNullOrEmpty(uiTestPath))
             {
-                ThemeHelper.Apply(Resources);
-                var testMonitor = new BatteryMonitorService();
-                var testFlyout = new StatusFlyout(testMonitor);
-                testFlyout.RenderTestImage(
-                    uiTestPath,
-                    new MeterState
+                BatteryMonitorService testMonitor = null;
+                StatusFlyout testFlyout = null;
+                try
+                {
+                    ThemeHelper.Apply(Resources);
+                    testMonitor = new BatteryMonitorService();
+                    testFlyout = new StatusFlyout(testMonitor);
+                    testFlyout.RenderTestImage(
+                        uiTestPath,
+                        new MeterState
+                        {
+                            ReceiverConnected = true,
+                            HeadsetConnected = true,
+                            BatteryAvailable = true,
+                            RawBatteryPercent = 88,
+                            DisplayBatteryPercent = 88,
+                            ChargingStatus = ChargingStatus.Charging,
+                            LastSuccessfulUpdate = DateTime.Now
+                        });
+                    // 输出一个确定的标记，便于无控制台的 WinExe 被脚本验证。
+                    File.WriteAllText(
+                        uiTestPath + ".result",
+                        "UI_TEST=PASS",
+                        Encoding.UTF8);
+                }
+                catch (Exception ex)
+                {
+                    // UI 渲染失败时也必须落盘，否则调用方只能看到“没有截图”，
+                    // 无法区分参数错误、WPF 环境问题和真正的控件回归。
+                    try
                     {
-                        ReceiverConnected = true,
-                        HeadsetConnected = true,
-                        BatteryAvailable = true,
-                        RawBatteryPercent = 88,
-                        DisplayBatteryPercent = 88,
-                        ChargingStatus = ChargingStatus.Charging,
-                        LastSuccessfulUpdate = DateTime.Now
-                    });
-                testFlyout.Close();
-                testMonitor.Dispose();
+                        File.WriteAllText(
+                            uiTestPath + ".result",
+                            "UI_TEST=FAIL\r\n" + ex,
+                            Encoding.UTF8);
+                    }
+                    catch
+                    {
+                    }
+                }
+                finally
+                {
+                    if (testFlyout != null)
+                    {
+                        testFlyout.Close();
+                    }
+                    if (testMonitor != null)
+                    {
+                        testMonitor.Dispose();
+                    }
+                }
                 Shutdown();
                 return;
             }

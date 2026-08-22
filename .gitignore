@@ -10,6 +10,8 @@ log/
 *-test.txt
 *-final.txt
 ui-test*.png
+ui-run*.png
+*.png.result
 device-test*.txt
 
 # Per-user settings and editor files
@@ -22,3 +24,5 @@ _builddeps/
 # The root AWToolLIB2.dll is intentionally tracked because the project owner
 # explicitly requested it; generated copies remain excluded with release-x86/.
 release-audio-switch-x86/
+release-portable-x86/
+BarracudaMeter-portable-x86.zip

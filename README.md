@@ -66,6 +66,15 @@ EQ、蓝牙管理、固件更新或其他耳机设置。
 
 ## 安装与使用
 
+### 给别人使用：便携版（推荐）
+
+发布时只需把 `BarracudaMeter-portable-x86.zip` 发给对方。对方解压后双击
+`Start-BarracudaMeter.cmd` 即可运行，不需要打开源码目录，也不需要安装 Visual Studio
+或 MSBuild。便携包只包含运行所需的 EXE、`AWToolLIB2.dll`、启动入口和极简说明。
+
+系统要求：Windows 10/11 和 .NET Framework 4.8 Runtime。程序为 x86，可运行在常见的
+x64 Windows 上；如果系统已经装有 .NET Framework 4.8，用户无需额外配置。
+
 ### 直接运行
 
 1. 安装 .NET Framework 4.8 Runtime。
@@ -94,16 +103,18 @@ Windows 默认设备切换使用系统 Core Audio 的 PolicyConfig COM 接口。
 托管 API，因此失败时只显示一次警告，不会影响电量、充电状态和托盘监控。蓝牙立体声端点
 会被识别，但 Hands-Free/免提端点会被排除，避免误切到低音质通话模式。
 
-### 从源码构建
+### 从源码构建和生成发布包
 
 需要 Visual Studio 或 .NET Framework 4.8 Developer Pack（Targeting Pack）以及 x86
 MSBuild。根目录的 `AWToolLIB2.dll` 必须存在，运行：
 
 ```powershell
-.\build-release.ps1
+.\build-portable-release.ps1
 ```
 
-脚本会执行 Release x86 重建、检查 PE Machine `0x014C`，并生成 `release-x86` 目录。
+脚本会执行 Release x86 重建、检查 PE Machine `0x014C`，并生成 `release-portable-x86`
+便携文件夹和 `BarracudaMeter-portable-x86.zip` 压缩包。发布包不会包含源码、测试文件、
+构建缓存或开发工具。
 
 ## 状态含义
 

@@ -1,0 +1,21 @@
+梭鱼 X 电量助手 · 便携版
+
+使用方法
+1. 将整个文件夹解压到任意位置。
+2. 双击“Start-BarracudaMeter.cmd”。
+3. 确认耳机已开机，并插入 2.4G USB 接收器。
+4. 从任务栏右下角托盘图标查看电量；右键图标可刷新、关闭自动切换音频或退出。
+
+不需要安装 Visual Studio、MSBuild 或其他开发工具。
+程序为 x86，适用于常见的 Windows 10/11 64 位系统；系统需要 .NET Framework 4.8 Runtime。
+
+如果没有图标
+- 点击任务栏右下角的“^”查看隐藏图标。
+- 确认“BarracudaMeter.exe”和“AWToolLIB2.dll”在同一文件夹。
+- 先插入 2.4G 接收器，再重新启动程序。
+
+支持范围
+- Razer Barracuda X 2022
+- USB 2.4G 接收器 PID 0552
+
+这是非官方工具，与 Razer Inc. 没有隶属或技术支持关系。
