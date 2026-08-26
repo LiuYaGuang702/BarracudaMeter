@@ -45,33 +45,33 @@
     <Reference Include="PresentationFramework" />
   </ItemGroup>
   <ItemGroup>
-    <ApplicationDefinition Include="App.xaml">
+    <ApplicationDefinition Include="Application\App.xaml">
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
     </ApplicationDefinition>
-    <Page Include="StatusFlyout.xaml">
+    <Page Include="UI\StatusFlyout.xaml">
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
     </Page>
-    <Compile Include="AssemblyInfo.cs" />
-    <Compile Include="App.xaml.cs">
+    <Compile Include="Application\AssemblyInfo.cs" />
+    <Compile Include="Application\App.xaml.cs">
       <DependentUpon>App.xaml</DependentUpon>
     </Compile>
-    <Compile Include="WindowsAudioDeviceManager.cs" />
-    <Compile Include="BatteryMonitorService.cs" />
-    <Compile Include="BatterySampleSmoother.cs" />
-    <Compile Include="HeadsetConnectionProbe.cs" />
-    <Compile Include="MeterSettings.cs" />
-    <Compile Include="MeterState.cs" />
-    <Compile Include="NativeMethods.cs" />
-    <Compile Include="NativeHidReceiverProbe.cs" />
-    <Compile Include="NotificationTracker.cs" />
-    <Compile Include="SelfTests.cs" />
-    <Compile Include="StatusFlyout.xaml.cs">
+    <Compile Include="Core\BatterySampleSmoother.cs" />
+    <Compile Include="Core\MeterSettings.cs" />
+    <Compile Include="Core\MeterState.cs" />
+    <Compile Include="Core\NativeMethods.cs" />
+    <Compile Include="Core\NotificationTracker.cs" />
+    <Compile Include="Devices\HeadsetConnectionProbe.cs" />
+    <Compile Include="Devices\NativeHidReceiverProbe.cs" />
+    <Compile Include="Services\BatteryMonitorService.cs" />
+    <Compile Include="Services\WindowsAudioDeviceManager.cs" />
+    <Compile Include="Tests\SelfTests.cs" />
+    <Compile Include="UI\StatusFlyout.xaml.cs">
       <DependentUpon>StatusFlyout.xaml</DependentUpon>
     </Compile>
-    <Compile Include="TrayIconRenderer.cs" />
-    <Compile Include="ThemeHelper.cs" />
+    <Compile Include="UI\TrayIconRenderer.cs" />
+    <Compile Include="UI\ThemeHelper.cs" />
     <Compile Include="Protocol\ChargingStatusMonitor.cs" />
     <None Include="app.manifest" />
   </ItemGroup>

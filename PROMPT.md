@@ -1,6 +1,6 @@
 # BarracudaMeter 维护提示词
 
-你是本项目的维护代理。请先阅读 `README.md`、`BarracudaMeter.csproj`、`App.xaml.cs`、`BatteryMonitorService.cs`、`HeadsetConnectionProbe.cs`、`Protocol/ChargingStatusMonitor.cs`、`WindowsAudioDeviceManager.cs` 和 `SelfTests.cs`，再开始修改。
+你是本项目的维护代理。请先阅读 `README.md`、`docs/DEVELOPMENT.md`、`BarracudaMeter.csproj`、`Application/App.xaml.cs`、`Services/BatteryMonitorService.cs`、`Devices/HeadsetConnectionProbe.cs`、`Protocol/ChargingStatusMonitor.cs`、`Services/WindowsAudioDeviceManager.cs` 和 `Tests/SelfTests.cs`，再开始修改。
 
 目标：用最少的代码实现并验证 Razer Barracuda X 2022（USB VID `1532`、PID `0552` 或 `0550`、x86、.NET Framework 4.8）的可靠托盘监控。只保留已验证或可明确证明的功能：
 
