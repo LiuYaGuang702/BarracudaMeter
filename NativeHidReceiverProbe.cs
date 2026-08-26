@@ -5,13 +5,13 @@ using Microsoft.Win32.SafeHandles;
 namespace BarracudaXControl
 {
     /// <summary>
-    /// 使用 Windows 内置 HID/SetupAPI 只读枚举 0552 接收器。
+    /// 使用 Windows 内置 HID/SetupAPI 只读枚举 0552/0550 接收器。
     /// 该类只打开 GenericRead 句柄读取静态属性，不发送任何 HID 输出报告。
     /// </summary>
     internal static class NativeHidReceiverProbe
     {
         private const ushort VendorId = 0x1532;
-        private const ushort ProductId = 0x0552;
+        private static readonly ushort[] ProductIds = { 0x0552, 0x0550 };
         private const ushort UsagePage = 0xFF00;
         private const uint DigcfPresent = 0x00000002;
         private const uint DigcfDeviceInterface = 0x00000010;
@@ -99,7 +99,7 @@ namespace BarracudaXControl
 
                 var attributes = new HidAttributes { Size = Marshal.SizeOf(typeof(HidAttributes)) };
                 if (!HidD_GetAttributes(handle, ref attributes) ||
-                    attributes.VendorId != VendorId || attributes.ProductId != ProductId)
+                    attributes.VendorId != VendorId || !IsSupportedProduct(attributes.ProductId))
                 {
                     return false;
                 }
@@ -120,6 +120,18 @@ namespace BarracudaXControl
                     HidD_FreePreparsedData(preparsed);
                 }
             }
+        }
+
+        private static bool IsSupportedProduct(ushort productId)
+        {
+            foreach (ushort supportedProductId in ProductIds)
+            {
+                if (productId == supportedProductId)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         [StructLayout(LayoutKind.Sequential)]

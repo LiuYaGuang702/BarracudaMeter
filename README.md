@@ -26,20 +26,25 @@ EQ、蓝牙管理、固件更新或其他耳机设置。
 | 耳机 | Razer Barracuda X 2022 |
 | 连接 | USB 2.4G 接收器 |
 | USB VID | `0x1532` |
-| USB PID | `0x0552` |
+| USB PID | `0x0552`、`0x0550` |
 | HID Usage Page | `0xFF00` |
 | 系统 | Windows 10 或 Windows 11 |
 | 程序架构 | x86（可运行在 x64 Windows） |
 | 运行库 | .NET Framework 4.8 Runtime |
 
-其他 Barracuda 型号、其他 PID、蓝牙连接和未经实测的固件分支不在支持范围内。
+其他 Barracuda 型号、其他 PID 和蓝牙连接不在支持范围内。`0550` 支持基于
+[openbarracuda Issue #1](https://github.com/nanomad/openbarracuda/issues/1) 和
+[PR #2](https://github.com/nanomad/openbarracuda/pull/2) 中对 `RZ04-0443 / RC30-0403`
+的实机报告；Windows 版本仍需要在对应接收器上完成最终验证。
 
 ## 电量百分比如何获取
 
 电量不是通过电压曲线估算的。程序使用两个阶段的只读流程：
 
-1. `AWToolLIB2.dll` 以 x86 .NET 程序集打开 `VID 0x1532 / PID 0x0552` 接收器，完成该
-   接收器所需的 HID/PA 会话初始化，并读取一次 2.4G 连接状态。
+1. 程序优先通过 `AWToolLIB2.dll` 以 x86 .NET 程序集打开 `VID 0x1532 / PID 0x0552`
+   或 `PID 0x0550` 接收器，完成 HID/PA 会话初始化，并读取一次 2.4G 连接状态；
+   若旧版 DLL 不识别 `0550`，Windows 原生 HID 路径会按 openbarracuda PR 的报告布局
+   执行只读连接查询。
 2. 官方句柄关闭后，项目自己的 `ChargingStatusMonitor` 使用 Windows 原生 HID 输入/输出
    流发送只读 PA 查询。
 3. 查询结束时，接收器返回包含 `class 0x03 / register 0x21` 的 SOC 子帧。程序只接受
@@ -125,7 +130,9 @@ MSBuild。根目录的 `AWToolLIB2.dll` 必须存在，运行：
 
 ## 已知限制与排查
 
-- 接收器 PID 必须是 `0552`。PID `0550`、`0584` 或其他编号不能直接套用。
+- 当前支持接收器 PID `0552` 和 `0550`。PID `0584` 或其他编号不在支持范围内。
+- `0550` 路径使用 openbarracuda PR 记录的报告 ID `0x02` 和 PA 寄存器查询；它与 `0552`
+  的 Windows 报告布局不同，不能只替换 PID 常量。
 - 如果显示 `--%`，先关闭其他可能访问接收器的程序，耳机关机后重新开机，并拔插
   USB 接收器建立新的 2.4G 会话。
 - Windows 可能把图标收进隐藏托盘区域；可在任务栏设置中将其设为始终显示。
@@ -136,7 +143,7 @@ MSBuild。根目录的 `AWToolLIB2.dll` 必须存在，运行：
 ## 依赖和第三方文件
 
 程序使用 Windows 内置的 `hid.dll`、`setupapi.dll` 和 `kernel32.dll`，并依赖第三方
-闭源 `AWToolLIB2.dll` 完成 0552 接收器初始化。该 DLL 的版本、架构和校验值见
+闭源 `AWToolLIB2.dll` 完成接收器初始化。该 DLL 的版本、架构和校验值见
 [THIRD-PARTY-NOTICE.md](THIRD-PARTY-NOTICE.md)。免责声明不等于第三方授权；任何继续
 分发者都必须自行确认其法律依据。
 

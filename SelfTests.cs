@@ -17,6 +17,7 @@ namespace BarracudaXControl
             try
             {
                 TestBatteryFrameParser();
+                Test0550RegisterParser();
                 TestChargingFrameParser();
                 TestBatterySmoother();
                 TestNotificationTracker();
@@ -43,6 +44,11 @@ namespace BarracudaXControl
                     Thread.Sleep(900);
                     HeadsetLinkSnapshot link = HeadsetConnectionProbe.Read();
                     lines.AppendLine("RECEIVER_CONNECTED=" + link.ReceiverConnected);
+                    lines.AppendLine(
+                        "RECEIVER_PID=" +
+                        (link.ReceiverProductId == 0
+                            ? "--"
+                            : link.ReceiverProductId.ToString("X4")));
                     lines.AppendLine("HEADSET_CONNECTED=" + link.HeadsetConnected);
                     lines.AppendLine("CONNECTION_ERROR=" + (link.ErrorMessage ?? string.Empty));
                     int battery = -1;
@@ -132,6 +138,41 @@ namespace BarracudaXControl
             Assert(status == ChargingStatus.Charging, "充电帧状态错误");
         }
 
+        /// <summary>
+        /// 验证 openbarracuda PR 使用的 0550 子帧格式：00 LL 00 REG VER1 VER2 VALUE。
+        /// 该测试只解析内存数据，不打开 HID，也不会向设备发送任何命令。
+        /// </summary>
+        private static void Test0550RegisterParser()
+        {
+            byte[] frame = new byte[64];
+            frame[20] = 0x00;
+            frame[21] = 0x04;
+            frame[22] = 0x00;
+            frame[23] = 0x21;
+            frame[24] = 0x01;
+            frame[25] = 0x00;
+            frame[26] = 79;
+
+            byte value;
+            Assert(
+                ChargingStatusMonitor.TryParse0550RegisterFrame(
+                    frame,
+                    frame.Length,
+                    0x21,
+                    out value),
+                "0550 PA 电量子帧未被识别");
+            Assert(value == 79, "0550 PA 电量解析结果不是79%");
+
+            frame[24] = 0x02;
+            Assert(
+                !ChargingStatusMonitor.TryParse0550RegisterFrame(
+                    frame,
+                    frame.Length,
+                    0x21,
+                    out value),
+                "0550 静态版本子帧被误判为实时电量");
+        }
+
         private static void TestBatterySmoother()
         {
             var smoother = new BatterySampleSmoother();
@@ -182,6 +223,24 @@ namespace BarracudaXControl
             TestAudioConnectAndRestore();
             TestAudioManualOverride();
             TestAudioHandsFreeExclusion();
+            TestAudio0550Recognition();
+        }
+
+        /// <summary>PID 0550 的通用 USB 名称也应被识别为 2.4G 目标端点。</summary>
+        private static void TestAudio0550Recognition()
+        {
+            FakeAudioEndpointBackend backend = new FakeAudioEndpointBackend();
+            backend.AddEndpoint("speaker", "Realtek Speakers", true);
+            backend.AddEndpoint("usb0550", "USB VID_1532&PID_0550", true);
+            backend.SetDefaultForTest(AudioEndpointRole.Console, "speaker");
+            backend.SetDefaultForTest(AudioEndpointRole.Multimedia, "speaker");
+            backend.SetDefaultForTest(AudioEndpointRole.Communications, "speaker");
+            var settings = new MeterSettings { AutoSwitchAudioDevice = true };
+            var switcher = new AutomaticAudioSwitcher(backend);
+
+            AutomaticAudioSwitchResult result = switcher.Poll(true, settings);
+            Assert(result.OutputChanged, "PID 0550 音频端点没有触发自动切换");
+            AssertAllAudioRoles(backend, "usb0550");
         }
 
         /// <summary>连接时切到 2.4G，断开时恢复三个角色原来的扬声器。</summary>

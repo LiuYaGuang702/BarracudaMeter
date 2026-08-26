@@ -51,7 +51,8 @@ namespace BarracudaXControl
             get
             {
                 return Contains("Razer Barracuda X 2.4") ||
-                       Contains("VID_1532&PID_0552");
+                       Contains("VID_1532&PID_0552") ||
+                       Contains("VID_1532&PID_0550");
             }
         }
 

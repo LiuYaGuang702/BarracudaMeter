@@ -16,6 +16,9 @@
 
 支持范围
 - Razer Barracuda X 2022
-- USB 2.4G 接收器 PID 0552
+- USB 2.4G 接收器 PID 0552 或 0550
+
+0550 支持基于 openbarracuda 项目的公开 Issue/PR；首次使用建议运行程序目录中的设备诊断，
+确认输出的 RECEIVER_PID 为 0550 且电量读取正常。
 
 这是非官方工具，与 Razer Inc. 没有隶属或技术支持关系。
