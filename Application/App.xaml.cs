@@ -459,7 +459,9 @@ namespace BarracudaXControl
 
             if (connectionItem != null)
             {
-                connectionItem.Text = state.HeadsetConnected ? "梭鱼 X · 2.4G 在线" : "梭鱼 X · 未连接";
+                connectionItem.Text = state.HeadsetConnected
+                    ? "梭鱼 X · 2.4G 在线"
+                    : state.ReceiverConnected ? "梭鱼 X · 接收器已识别" : "梭鱼 X · 未连接";
                 batteryItem.Text = state.BatteryAvailable ? "电量：" + state.DisplayBatteryPercent + "%" : "电量：--%";
                 chargingItem.Text = state.ChargingStatus == ChargingStatus.Charging ? "正在充电" : state.ChargingStatus == ChargingStatus.NotCharging ? "未充电" : "状态未知";
             }
@@ -502,7 +504,9 @@ namespace BarracudaXControl
 
         private static string BuildTooltip(MeterState state)
         {
-            string connection = state.HeadsetConnected ? "2.4G 在线" : "未连接";
+            string connection = state.HeadsetConnected
+                ? "2.4G 在线"
+                : state.ReceiverConnected ? "接收器已识别" : "未连接";
             string battery = state.BatteryAvailable ? state.DisplayBatteryPercent + "%" : "--%";
             string charging = state.ChargingStatus == ChargingStatus.Charging ? "正在充电" : state.ChargingStatus == ChargingStatus.NotCharging ? "未充电" : "状态未知";
             return "梭鱼 X | " + connection + " | " + battery + " | " + charging;

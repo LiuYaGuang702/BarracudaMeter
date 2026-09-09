@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using AWHID;
 
 namespace BarracudaXControl
@@ -14,6 +15,7 @@ namespace BarracudaXControl
     internal static class HeadsetConnectionProbe
     {
         internal const ushort VendorId = 0x1532;
+        // 这些 PID 代表已经验证过协议布局的设备；设备发现本身不依赖这个列表。
         internal static readonly ushort[] SupportedProductIds = { 0x0552, 0x0550 };
 
         // DLL 初始化和后续原生 SOC 查询必须共享同一把锁。音频轮询只能在完整电量
@@ -26,8 +28,18 @@ namespace BarracudaXControl
             {
                 var result = new HeadsetLinkSnapshot();
                 string lastError = string.Empty;
-                foreach (ushort productId in SupportedProductIds)
+                IList<ushort> presentProductIds = NativeHidReceiverProbe.GetPresentProductIds();
+                IList<ushort> candidateProductIds = BuildCandidateProductIds(presentProductIds);
+                foreach (ushort productId in candidateProductIds)
                 {
+                    if (presentProductIds.Contains(productId))
+                    {
+                        // 先记录物理接收器存在。后续协议探测失败时也不能把它伪装成
+                        // “没有接收器”，这样用户才能根据 PID 继续排查或补充协议。
+                        result.ReceiverConnected = true;
+                        result.ReceiverProductId = productId;
+                    }
+
                     AW_HID_OTA device = null;
                     try
                     {
@@ -69,23 +81,51 @@ namespace BarracudaXControl
                     }
                 }
 
-                // 如果 AWToolLIB2.dll 的旧版本不认识 0550，仍使用 openbarracuda
-                // PR 中验证过的原生 HID/PA 只读查询确认连接状态。这样不会把 0550
-                // 误判为“不存在”，也不会依赖任何设置写入能力。
-                bool nativeHeadsetConnected;
-                if (ChargingStatusMonitor.TryReadConnectionStatus0550(
-                    out nativeHeadsetConnected))
+                // 官方 DLL 不认识某个 PID 时，再用原生 HID/PA 只读查询尝试已知或
+                // 兼容的协议布局。未知 PID 若没有匹配协议，仍保留接收器识别结果。
+                foreach (ushort productId in presentProductIds)
                 {
-                    result.ReceiverConnected = true;
-                    result.ReceiverProductId = 0x0550;
-                    result.HeadsetConnected = nativeHeadsetConnected;
-                    result.ErrorMessage = string.Empty;
+                    bool nativeHeadsetConnected;
+                    if (ChargingStatusMonitor.TryReadConnectionStatus(
+                        productId,
+                        out nativeHeadsetConnected))
+                    {
+                        result.ReceiverConnected = true;
+                        result.ReceiverProductId = productId;
+                        result.HeadsetConnected = nativeHeadsetConnected;
+                        result.ErrorMessage = string.Empty;
+                        return result;
+                    }
+                }
+
+                if (result.ReceiverConnected)
+                {
+                    result.ErrorMessage = string.IsNullOrEmpty(lastError)
+                        ? "已识别接收器 PID " + result.ReceiverProductId.ToString("X4") + "，但协议未识别"
+                        : lastError;
                     return result;
                 }
 
                 result.ErrorMessage = lastError;
                 return result;
             }
+        }
+
+        private static IList<ushort> BuildCandidateProductIds(IList<ushort> presentProductIds)
+        {
+            var candidates = new List<ushort>();
+            foreach (ushort productId in SupportedProductIds)
+            {
+                candidates.Add(productId);
+            }
+            foreach (ushort productId in presentProductIds)
+            {
+                if (!candidates.Contains(productId))
+                {
+                    candidates.Add(productId);
+                }
+            }
+            return candidates;
         }
 
         private static string GetInnermostMessage(Exception exception)

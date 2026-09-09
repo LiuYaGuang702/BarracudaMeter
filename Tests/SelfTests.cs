@@ -224,6 +224,7 @@ namespace BarracudaXControl
             TestAudioManualOverride();
             TestAudioHandsFreeExclusion();
             TestAudio0550Recognition();
+            TestAudioUnknownPidRecognition();
         }
 
         /// <summary>PID 0550 的通用 USB 名称也应被识别为 2.4G 目标端点。</summary>
@@ -241,6 +242,23 @@ namespace BarracudaXControl
             AutomaticAudioSwitchResult result = switcher.Poll(true, settings);
             Assert(result.OutputChanged, "PID 0550 音频端点没有触发自动切换");
             AssertAllAudioRoles(backend, "usb0550");
+        }
+
+        /// <summary>未知 PID 只要属于 VID_1532 USB 端点，也应被自动音频识别。</summary>
+        private static void TestAudioUnknownPidRecognition()
+        {
+            FakeAudioEndpointBackend backend = new FakeAudioEndpointBackend();
+            backend.AddEndpoint("speaker", "Realtek Speakers", true);
+            backend.AddEndpoint("usb0510", "USB VID_1532&PID_0510", true);
+            backend.SetDefaultForTest(AudioEndpointRole.Console, "speaker");
+            backend.SetDefaultForTest(AudioEndpointRole.Multimedia, "speaker");
+            backend.SetDefaultForTest(AudioEndpointRole.Communications, "speaker");
+            var settings = new MeterSettings { AutoSwitchAudioDevice = true };
+            var switcher = new AutomaticAudioSwitcher(backend);
+
+            AutomaticAudioSwitchResult result = switcher.Poll(true, settings);
+            Assert(result.OutputChanged, "未知 PID 的 USB 端点没有触发自动切换");
+            AssertAllAudioRoles(backend, "usb0510");
         }
 
         /// <summary>连接时切到 2.4G，断开时恢复三个角色原来的扬声器。</summary>

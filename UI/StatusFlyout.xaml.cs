@@ -58,14 +58,16 @@ namespace BarracudaXControl
         internal void UpdateState(MeterState state)
         {
             bool available = state.BatteryAvailable && state.DisplayBatteryPercent >= 0;
-            ConnectionText.Text = state.HeadsetConnected ? "2.4G 在线" : "未连接";
-            ConnectionDot.Opacity = state.HeadsetConnected ? 1 : 0.32;
+            ConnectionText.Text = state.HeadsetConnected
+                ? "2.4G 在线"
+                : state.ReceiverConnected ? "接收器已识别" : "未连接";
+            ConnectionDot.Opacity = state.HeadsetConnected ? 1 : state.ReceiverConnected ? 0.68 : 0.32;
             PercentText.Text = available ? state.DisplayBatteryPercent.ToString() : "--";
             EnergyLevel.Width = available ? 276 * state.DisplayBatteryPercent / 100.0 : 0;
             ChargingText.Text = "充电中";
             ChargingPanel.Visibility = state.ChargingStatus == ChargingStatus.Charging ? Visibility.Visible : Visibility.Collapsed;
             StatusText.Text = !state.HeadsetConnected
-                ? "未连接"
+                ? state.ReceiverConnected ? "等待耳机" : "未连接"
                 : state.ChargingStatus == ChargingStatus.Charging ? "正在充电" : state.ChargingStatus == ChargingStatus.NotCharging ? "未充电" : "状态未知";
             UpdatedText.Text = state.IsRefreshing
                 ? "正在刷新"

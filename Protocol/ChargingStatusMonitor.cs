@@ -1,6 +1,6 @@
 /*
  * 文件名：ChargingStatusMonitor.cs
- * 功能：监听 Razer Barracuda X 2022（VID 1532 / PID 0552 或 0550）USB 接收器的
+ * 功能：监听 Razer Barracuda X 2022（VID 1532、FF00 HID Usage Page）USB 接收器的
  *       FF00 HID 输入报告，并通过已验证的 PA 只读查询获取真实电量百分比。
  *
  * 设计边界：
@@ -10,6 +10,9 @@
  *      偏移 16 只能是 00（未充电）或 01（正在充电）。
  *   3. 没有收到可验证帧、设备拔出或读取失败时，状态为 Unknown；绝不把“没有数据”
  *      猜成“未充电”。
+ *
+ *   3. PID 0550/0552 是当前已验证的协议布局；其他 PID 先尝试兼容布局，失败时
+ *      保留“接收器已识别”诊断，不把未知协议误判为设备不存在。
  *
  * 依赖：Windows 内置 hid.dll、setupapi.dll、kernel32.dll，以及 .NET Framework 4。
  */
@@ -63,7 +66,6 @@ namespace BarracudaXControl
     {
         // 这些标识来自用户这台接收器的实际 HID 枚举结果，不沿用 Chroma 版本的 PID。
         private const ushort TargetVendorId = 0x1532;
-        private static readonly ushort[] TargetProductIds = { 0x0552, 0x0550 };
         private const ushort TargetUsagePage = 0xFF00;
 
         // 下面四个字节是对本机 64 字节输入报告做插线/拔线对比后确认的字段。
@@ -160,8 +162,22 @@ namespace BarracudaXControl
         /// </summary>
         internal static bool TryReadConnectionStatus0550(out bool headsetConnected)
         {
+            return TryReadConnectionStatus(0x0550, out headsetConnected);
+        }
+
+        /// <summary>
+        /// 按接收器实际 PID 尝试读取 2.4G 连接状态。
+        ///
+        /// 0550 使用已验证的 openbarracuda 报告布局；其他 PID 先尝试与 0552
+        /// 相同的只读 PA 布局。若设备协议不同，调用方会得到“协议未识别”，
+        /// 而不是错误地得到“没有接收器”。
+        /// </summary>
+        internal static bool TryReadConnectionStatus(
+            ushort productId,
+            out bool headsetConnected)
+        {
             headsetConnected = false;
-            HidDeviceInfo device = FindTargetCollection(0x0550);
+            HidDeviceInfo device = FindTargetCollection(productId);
             if (device == null || device.OutputReportByteLength < HidPacketLength)
             {
                 return false;
@@ -175,7 +191,10 @@ namespace BarracudaXControl
                 }
 
                 byte value;
-                if (!TryRead0550Register(handle, ConnectionRegister, out value))
+                bool read = productId == 0x0550
+                    ? TryRead0550Register(handle, ConnectionRegister, out value)
+                    : TryRead0552Register(handle, ConnectionRegister, out value);
+                if (!read)
                 {
                     return false;
                 }
@@ -547,6 +566,64 @@ namespace BarracudaXControl
         }
 
         /// <summary>
+        /// 使用 0552 兼容的 PA 报告布局读取一个寄存器。
+        ///
+        /// 这个方法只执行 Remote Mode 和寄存器读取命令，未知 PID 若不兼容会在
+        /// 严格帧校验处失败，不会把任意 HID 数据当成连接状态。
+        /// </summary>
+        private static bool TryRead0552Register(
+            SafeFileHandle handle,
+            byte registerId,
+            out byte value)
+        {
+            value = 0;
+            DrainQueryInput(handle);
+
+            uint transaction = 4;
+            if (!WriteQueryPacket(handle, BuildQueryPacket(0x0E, transaction++, 0x02, 0xE1, 0x01)))
+            {
+                return false;
+            }
+            ReadQueryPacket(handle, 100);
+            DrainQueryInput(handle);
+
+            if (!WriteQueryPacket(handle, BuildQueryPacket(0x08, transaction + 1, 0x03, registerId)))
+            {
+                return false;
+            }
+            ReadQueryPacket(handle, 100);
+
+            try
+            {
+                if (!WriteQueryPacket(handle, BuildQueryPacket(0x0E, transaction + 2, 0x02, 0xE1, 0x00)))
+                {
+                    return false;
+                }
+
+                DateTime deadline = DateTime.UtcNow.AddMilliseconds(BatteryResponseWaitMilliseconds);
+                while (DateTime.UtcNow < deadline)
+                {
+                    byte[] response = ReadQueryPacket(handle, 100);
+                    if (TryParse0552RegisterFrame(
+                        response,
+                        response == null ? 0 : response.Length,
+                        registerId,
+                        out value))
+                    {
+                        return true;
+                    }
+                }
+            }
+            finally
+            {
+                // 即使响应失败也要尽力退出 Remote Mode，避免影响下一轮查询。
+                WriteQueryPacket(handle, BuildQueryPacket(0x0E, transaction + 3, 0x02, 0xE1, 0x00));
+            }
+
+            return false;
+        }
+
+        /// <summary>
         /// 0550 使用 openbarracuda PR 中记录的 HID 报告布局：报告 ID 0x02，
         /// PA 魔数位于 5/6，子命令位于 7，class/register 位于 9/10。
         /// </summary>
@@ -677,6 +754,35 @@ namespace BarracudaXControl
             {
                 if (frame[index] == 0x00 &&
                     frame[index + 1] >= 0x04 &&
+                    frame[index + 2] == 0x00 &&
+                    frame[index + 3] == registerId &&
+                    frame[index + 4] < 0x02)
+                {
+                    value = frame[index + 6];
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>解析 0552 兼容布局中的通用寄存器响应子帧。</summary>
+        private static bool TryParse0552RegisterFrame(
+            byte[] frame,
+            int byteCount,
+            byte registerId,
+            out byte value)
+        {
+            value = 0;
+            if (frame == null || byteCount < 7 || frame.Length < byteCount)
+            {
+                return false;
+            }
+
+            for (int index = 0; index + 6 < byteCount; index++)
+            {
+                if (frame[index] == 0x00 &&
+                    frame[index + 1] == 0x04 &&
                     frame[index + 2] == 0x00 &&
                     frame[index + 3] == registerId &&
                     frame[index + 4] < 0x02)
@@ -1076,7 +1182,7 @@ namespace BarracudaXControl
                         HidDeviceInfo description = DescribeReadOnly(path);
                         if (description != null &&
                             description.VendorId == TargetVendorId &&
-                            IsSupportedProduct(description.ProductId) &&
+                            description.ProductId != 0 &&
                             (!requestedProductId.HasValue || description.ProductId == requestedProductId.Value) &&
                             description.UsagePage == TargetUsagePage &&
                             description.InputReportByteLength >= ChargingFieldOffset + 4)
@@ -1153,18 +1259,6 @@ namespace BarracudaXControl
             {
                 handle.Dispose();
             }
-        }
-
-        private static bool IsSupportedProduct(ushort productId)
-        {
-            foreach (ushort targetProductId in TargetProductIds)
-            {
-                if (productId == targetProductId)
-                {
-                    return true;
-                }
-            }
-            return false;
         }
 
         /// <summary>

@@ -1,17 +1,17 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
 namespace BarracudaXControl
 {
     /// <summary>
-    /// 使用 Windows 内置 HID/SetupAPI 只读枚举 0552/0550 接收器。
+    /// 使用 Windows 内置 HID/SetupAPI 只读枚举 Razer 2.4G 接收器。
     /// 该类只打开 GenericRead 句柄读取静态属性，不发送任何 HID 输出报告。
     /// </summary>
     internal static class NativeHidReceiverProbe
     {
         private const ushort VendorId = 0x1532;
-        private static readonly ushort[] ProductIds = { 0x0552, 0x0550 };
         private const ushort UsagePage = 0xFF00;
         private const uint DigcfPresent = 0x00000002;
         private const uint DigcfDeviceInterface = 0x00000010;
@@ -22,13 +22,25 @@ namespace BarracudaXControl
 
         internal static bool IsPresent()
         {
+            return GetPresentProductIds().Count > 0;
+        }
+
+        /// <summary>
+        /// 返回当前插入的 Razer 自定义 HID 接收器 PID。
+        ///
+        /// 这里故意不限制 PID。PID 只用于选择协议解析路径，不能被用来判断设备
+        /// 是否存在，否则新硬件会在还没尝试协议前就被误报成“未连接”。
+        /// </summary>
+        internal static IList<ushort> GetPresentProductIds()
+        {
+            var productIds = new List<ushort>();
             Guid hidGuid;
             HidD_GetHidGuid(out hidGuid);
             IntPtr devices = SetupDiGetClassDevs(ref hidGuid, IntPtr.Zero, IntPtr.Zero,
                 DigcfPresent | DigcfDeviceInterface);
             if (devices == IntPtr.Zero || devices == new IntPtr(-1))
             {
-                return false;
+                return productIds;
             }
 
             try
@@ -63,9 +75,11 @@ namespace BarracudaXControl
                         }
 
                         string path = Marshal.PtrToStringAuto(IntPtr.Add(detail, 4));
-                        if (IsTargetCollection(path))
+                        ushort productId;
+                        if (TryGetTargetProductId(path, out productId) &&
+                            !productIds.Contains(productId))
                         {
-                            return true;
+                            productIds.Add(productId);
                         }
                     }
                     finally
@@ -79,11 +93,12 @@ namespace BarracudaXControl
                 SetupDiDestroyDeviceInfoList(devices);
             }
 
-            return false;
+            return productIds;
         }
 
-        private static bool IsTargetCollection(string path)
+        private static bool TryGetTargetProductId(string path, out ushort productId)
         {
+            productId = 0;
             if (string.IsNullOrEmpty(path))
             {
                 return false;
@@ -99,7 +114,7 @@ namespace BarracudaXControl
 
                 var attributes = new HidAttributes { Size = Marshal.SizeOf(typeof(HidAttributes)) };
                 if (!HidD_GetAttributes(handle, ref attributes) ||
-                    attributes.VendorId != VendorId || !IsSupportedProduct(attributes.ProductId))
+                    attributes.VendorId != VendorId)
                 {
                     return false;
                 }
@@ -113,25 +128,19 @@ namespace BarracudaXControl
                 try
                 {
                     HidpCaps caps;
-                    return HidP_GetCaps(preparsed, out caps) >= 0 && caps.UsagePage == UsagePage;
+                    if (HidP_GetCaps(preparsed, out caps) < 0 || caps.UsagePage != UsagePage)
+                    {
+                        return false;
+                    }
+
+                    productId = attributes.ProductId;
+                    return true;
                 }
                 finally
                 {
                     HidD_FreePreparsedData(preparsed);
                 }
             }
-        }
-
-        private static bool IsSupportedProduct(ushort productId)
-        {
-            foreach (ushort supportedProductId in ProductIds)
-            {
-                if (productId == supportedProductId)
-                {
-                    return true;
-                }
-            }
-            return false;
         }
 
         [StructLayout(LayoutKind.Sequential)]

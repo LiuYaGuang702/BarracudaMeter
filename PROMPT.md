@@ -2,7 +2,7 @@
 
 你是本项目的维护代理。请先阅读 `README.md`、`docs/DEVELOPMENT.md`、`BarracudaMeter.csproj`、`Application/App.xaml.cs`、`Services/BatteryMonitorService.cs`、`Devices/HeadsetConnectionProbe.cs`、`Protocol/ChargingStatusMonitor.cs`、`Services/WindowsAudioDeviceManager.cs` 和 `Tests/SelfTests.cs`，再开始修改。
 
-目标：用最少的代码实现并验证 Razer Barracuda X 2022（USB VID `1532`、PID `0552` 或 `0550`、x86、.NET Framework 4.8）的可靠托盘监控。只保留已验证或可明确证明的功能：
+目标：用最少的代码实现并验证 Razer Barracuda X 2022（USB VID `1532`、x86、.NET Framework 4.8）的可靠托盘监控。设备发现必须按 VID 和 HID Usage Page 枚举候选接收器，不能把 PID 白名单当成“设备是否存在”的判断；PID `0552` 和 `0550` 仅代表当前已验证的协议路径。只保留已验证或可明确证明的功能：
 
 - 读取真实电量；读取可验证的充电状态；失败显示 `--%` 或“状态未知”，不得猜测。
 - 托盘图标、状态浮窗、立即刷新、低电量通知和显式退出。
