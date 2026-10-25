@@ -12,6 +12,8 @@ namespace BarracudaXControl
         private readonly object stateLock = new object();
         private readonly ChargingStatusMonitor chargingMonitor = new ChargingStatusMonitor();
         private readonly BatterySampleSmoother smoother = new BatterySampleSmoother();
+        private readonly Func<HeadsetLinkSnapshot> readConnection;
+        private readonly BatteryReader readBattery;
         private MeterState state = new MeterState();
         private Timer refreshTimer;
         private DateTime lastManualRefreshUtc = DateTime.MinValue;
@@ -20,6 +22,28 @@ namespace BarracudaXControl
         private bool disposed;
 
         public event EventHandler<MeterStateChangedEventArgs> StateChanged;
+
+        /// <summary>默认构造使用真实硬件；测试通过另一个构造函数注入内存读取器。</summary>
+        public BatteryMonitorService()
+        {
+            readConnection = HeadsetConnectionProbe.Read;
+            readBattery = chargingMonitor.TryReadBatteryPercent;
+        }
+
+        /// <summary>只替换硬件边界，不替换刷新、状态更新、锁和事件，验证真实生产流程。</summary>
+        internal BatteryMonitorService(Func<HeadsetLinkSnapshot> connectionReader, BatteryReader batteryReader)
+        {
+            readConnection = connectionReader;
+            readBattery = batteryReader;
+        }
+
+        internal delegate bool BatteryReader(ushort productId, out int percent);
+
+        /// <summary>音频轮询也暂停同一监听器，防止它抢走原生连接查询响应。</summary>
+        internal HeadsetLinkSnapshot ReadConnectionStatus()
+        {
+            return chargingMonitor.RunExclusiveQuery(readConnection);
+        }
 
         public MeterState CurrentState
         {
@@ -90,10 +114,11 @@ namespace BarracudaXControl
                 // 从 DLL 初始化、连接确认到真实 SOC 查询必须作为一个不可穿插的事务。
                 // HeadsetConnectionProbe.Read 内部会重入同一把 Monitor 锁，这是 C# 支持的；
                 // 音频轮询线程则会等待整个电量事务结束后再读取连接状态。
-                lock (HeadsetConnectionProbe.DeviceLock)
+                chargingMonitor.RunExclusiveQuery(delegate
                 {
-                    HeadsetLinkSnapshot link = HeadsetConnectionProbe.Read();
-                    if (!link.ReceiverConnected || !link.HeadsetConnected)
+                    HeadsetLinkSnapshot link = readConnection();
+                    if (!link.ReceiverConnected ||
+                        (link.ConnectionStatusKnown && !link.HeadsetConnected))
                     {
                         smoother.Reset();
                         chargingMonitor.ResetObservedStatus();
@@ -107,11 +132,19 @@ namespace BarracudaXControl
                             state.ChargingStatus = ChargingStatus.Unknown;
                             state.ConsecutiveFailures = 0;
                         }
-                        return;
+                        return false;
                     }
 
                     int rawPercent;
-                    bool batteryRead = chargingMonitor.TryReadBatteryPercent(out rawPercent);
+                    // 连接未知仍允许尝试 SOC。有效电量可以证明通信成功；
+                    // 已明确离线则不查 SOC，避免设备缓存的旧电量造成假在线。
+                    bool batteryRead = readBattery(link.ReceiverProductId, out rawPercent);
+                    batteryRead = batteryRead && rawPercent >= 0 && rawPercent <= 100;
+                    if (!batteryRead && !link.HeadsetConnected)
+                    {
+                        smoother.Reset();
+                        chargingMonitor.ResetObservedStatus();
+                    }
                     lock (stateLock)
                     {
                         state.ReceiverConnected = true;
@@ -134,7 +167,8 @@ namespace BarracudaXControl
                             // 当前电量不可用，不能把已在线的耳机误报成断开。
                             state.HeadsetConnected = link.HeadsetConnected;
                             state.ConsecutiveFailures++;
-                            if (state.ConsecutiveFailures >= FailuresBeforeUnavailable)
+                            if (!link.HeadsetConnected ||
+                                state.ConsecutiveFailures >= FailuresBeforeUnavailable)
                             {
                                 state.BatteryAvailable = false;
                                 state.RawBatteryPercent = -1;
@@ -142,7 +176,8 @@ namespace BarracudaXControl
                             }
                         }
                     }
-                }
+                    return batteryRead;
+                });
             }
             catch (Exception)
             {

@@ -143,6 +143,10 @@ namespace BarracudaXControl
             singleInstanceMutex = new Mutex(true, mutexName, out createdNew);
             if (!createdNew)
             {
+                // 第二个进程只打开了现有互斥体，并没有取得所有权。这里只关闭自己的
+                // 句柄，让 OnExit 不再调用 ReleaseMutex，否则正常重复启动也会崩溃。
+                singleInstanceMutex.Dispose();
+                singleInstanceMutex = null;
                 try
                 {
                     using (EventWaitHandle existing = EventWaitHandle.OpenExisting(
@@ -405,7 +409,13 @@ namespace BarracudaXControl
             try
             {
                 HeadsetLinkSnapshot link = await Task.Run(
-                    delegate { return HeadsetConnectionProbe.Read(); });
+                    delegate { return monitor.ReadConnectionStatus(); });
+                // 超时或未知状态不是断线证据，不应来回恢复/接管声音输出；
+                // 退出后的异步结果也不能再次更改用户默认播放设备。
+                if (shuttingDown || (link.ReceiverConnected && !link.ConnectionStatusKnown))
+                {
+                    return;
+                }
                 bool usbHeadsetConnected =
                     link.ReceiverConnected && link.HeadsetConnected;
 

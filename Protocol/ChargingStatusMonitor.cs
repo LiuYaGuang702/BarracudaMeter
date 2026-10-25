@@ -111,11 +111,20 @@ namespace BarracudaXControl
 
         private readonly object stateLock = new object();
         private readonly ManualResetEvent stopSignal = new ManualResetEvent(false);
+        private readonly Action<WaitHandle> listenerLoop;
         private Thread workerThread;
         private bool started;
         private bool disposed;
         private bool preserveStatusWhilePaused;
         private ChargingStatus currentStatus = ChargingStatus.Unknown;
+
+        /// <summary>正式实例使用 HID 循环；测试实例只替换线程体，不改变启停和互斥逻辑。</summary>
+        public ChargingStatusMonitor() : this(null) { }
+
+        internal ChargingStatusMonitor(Action<WaitHandle> listener)
+        {
+            listenerLoop = listener ?? delegate(WaitHandle ignored) { MonitorLoop(); };
+        }
 
         /// <summary>
         /// 只有状态真正变化时才触发，避免耳机持续广播帧时反复刷新界面。
@@ -143,17 +152,40 @@ namespace BarracudaXControl
         /// </summary>
         internal bool TryReadBatteryPercent(out int batteryPercent)
         {
-            batteryPercent = -1;
-            bool shouldRestart = PauseForExclusiveQuery();
-            try
+            return TryReadBatteryPercent(0, out batteryPercent);
+        }
+
+        /// <summary>按连接探测选中的 PID 查询，避免多个接收器插入时读取到另一台设备。</summary>
+        internal bool TryReadBatteryPercent(ushort productId, out int batteryPercent)
+        {
+            int value = -1;
+            bool success = RunExclusiveQuery(delegate
             {
-                return TryReadBatteryPercentCore(out batteryPercent);
-            }
-            finally
+                return TryReadBatteryPercentCore(productId, out value);
+            });
+            batteryPercent = value;
+            return success;
+        }
+
+        /// <summary>
+        /// 连接查询、电量查询和音频轮询共用同一独占入口：先暂停监听，再通信，最后恢复。
+        /// 锁可重入，因此一次刷新中的内部电量查询不会重复启动监听抢走后续响应。
+        /// </summary>
+        internal T RunExclusiveQuery<T>(Func<T> query)
+        {
+            lock (HeadsetConnectionProbe.DeviceLock)
             {
-                if (shouldRestart)
+                bool shouldRestart = PauseForExclusiveQuery();
+                try
                 {
-                    Start();
+                    return query();
+                }
+                finally
+                {
+                    if (shouldRestart)
+                    {
+                        Start();
+                    }
                 }
             }
         }
@@ -201,6 +233,11 @@ namespace BarracudaXControl
                     return false;
                 }
 
+                // 只接受已知的 00/01 状态，不能把未知状态码伪装成明确离线。
+                if (value > 1)
+                {
+                    return false;
+                }
                 headsetConnected = value == 0x01;
                 return true;
             }
@@ -362,6 +399,8 @@ namespace BarracudaXControl
         /// </summary>
         public void Start()
         {
+            // 启动、暂停、恢复和释放共用事务锁，避免停止旧线程期间启动第二个读取者。
+            lock (HeadsetConnectionProbe.DeviceLock)
             lock (stateLock)
             {
                 if (disposed)
@@ -377,7 +416,7 @@ namespace BarracudaXControl
                 started = true;
                 preserveStatusWhilePaused = false;
                 stopSignal.Reset();
-                workerThread = new Thread(MonitorLoop)
+                workerThread = new Thread(delegate() { listenerLoop(stopSignal); })
                 {
                     IsBackground = true,
                     Name = "BarracudaX-ChargingStatusMonitor"
@@ -394,8 +433,11 @@ namespace BarracudaXControl
         /// </summary>
         public void Stop()
         {
-            StopWorker(false);
-            SetStatus(ChargingStatus.Unknown);
+            lock (HeadsetConnectionProbe.DeviceLock)
+            {
+                StopWorker(false);
+                SetStatus(ChargingStatus.Unknown);
+            }
         }
 
         /// <summary>
@@ -408,7 +450,7 @@ namespace BarracudaXControl
             {
                 if (disposed)
                 {
-                    return false;
+                    throw new ObjectDisposedException("ChargingStatusMonitor");
                 }
             }
 
@@ -424,23 +466,27 @@ namespace BarracudaXControl
             {
                 wasStarted = started;
                 preserveStatusWhilePaused = preserveStatus;
-                if (!started)
-                {
-                    threadToJoin = null;
-                }
-                else
-                {
-                    started = false;
-                    stopSignal.Set();
-                    threadToJoin = workerThread;
-                }
+                // 超时不能先清 started 或丢掉线程引用。下一轮仍须等待同一个旧线程，
+                // 并保留查询后恢复监听的意图，不能在旧线程存活时假装独占已成立。
+                stopSignal.Set();
+                threadToJoin = workerThread;
             }
 
             if (threadToJoin != null && threadToJoin != Thread.CurrentThread)
             {
-                threadToJoin.Join(2000);
+                // 超时后不能继续发查询，否则旧监听线程仍可能消费连接响应。
+                // 保留线程资源并让本轮失败，下次重试，而不是假装已获得独占权。
+                if (!threadToJoin.Join(2000))
+                {
+                    throw new TimeoutException("等待 HID 监听线程停止超时");
+                }
             }
 
+            lock (stateLock)
+            {
+                started = false;
+                workerThread = null;
+            }
             return wasStarted;
         }
 
@@ -449,18 +495,18 @@ namespace BarracudaXControl
         /// </summary>
         public void Dispose()
         {
-            lock (stateLock)
+            lock (HeadsetConnectionProbe.DeviceLock)
             {
                 if (disposed)
                 {
                     return;
                 }
 
+                // 先确认线程已退出再释放停止事件；超时保留资源，后续 Dispose 可以重试。
+                Stop();
                 disposed = true;
+                stopSignal.Dispose();
             }
-
-            Stop();
-            stopSignal.Dispose();
         }
 
         /// <summary>
@@ -637,10 +683,11 @@ namespace BarracudaXControl
         /// 执行 0552 的真实电量事务。接收器会把 0x21 响应挂起到下一次输出，
         /// 因此必须在查询后发送 Remote Mode Off，再从输入流读取排队的 SOC 帧。
         /// </summary>
-        private bool TryReadBatteryPercentCore(out int batteryPercent)
+        private bool TryReadBatteryPercentCore(ushort productId, out int batteryPercent)
         {
             batteryPercent = -1;
-            HidDeviceInfo device = FindTargetCollection();
+            HidDeviceInfo device = FindTargetCollection(
+                productId == 0 ? (ushort?)null : productId);
             if (device == null || device.OutputReportByteLength < HidPacketLength)
             {
                 return false;
