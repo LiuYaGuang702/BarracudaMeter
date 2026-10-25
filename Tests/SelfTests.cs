@@ -18,6 +18,7 @@ namespace BarracudaXControl
             {
                 TestBatteryFrameParser();
                 Test0550RegisterParser();
+                Test0550ReceiverReport();
                 TestChargingFrameParser();
                 TestBatterySmoother();
                 TestNotificationTracker();
@@ -67,6 +68,25 @@ namespace BarracudaXControl
                 lines.AppendLine(ex.ToString());
             }
             File.WriteAllText(outputPath, lines.ToString(), Encoding.UTF8);
+        }
+
+        /// <summary>
+        /// 运行面向未知接收器的协议诊断，并把原始 HID 收发帧写入报告。
+        /// 该入口只使用已验证的只读寄存器查询，不执行配对、固件或设置写入。
+        /// </summary>
+        public static void RunProtocolDiagnostics(string outputPath)
+        {
+            try
+            {
+                ChargingStatusMonitor.WriteProtocolDiagnostics(outputPath);
+            }
+            catch (Exception ex)
+            {
+                File.WriteAllText(
+                    outputPath,
+                    "PROTOCOL_TEST=FAIL\r\n" + ex,
+                    Encoding.UTF8);
+            }
         }
 
         /// <summary>
@@ -171,6 +191,48 @@ namespace BarracudaXControl
                     0x21,
                     out value),
                 "0550 静态版本子帧被误判为实时电量");
+        }
+
+        /// <summary>
+        /// 回放 RC30-0380（实测 PID 0550）报告中的有效响应头，防止已成功的设备回归。
+        /// 仅保留解析所需的前 16 字节，不保存设备路径、时间戳等用户诊断信息；
+        /// 电量 0x32 是十进制 50，而不是字符串中的 32%。测试不会访问真实硬件。
+        /// </summary>
+        private static void Test0550ReceiverReport()
+        {
+            string[] responses =
+            {
+                "02 0E 50 49 08 F0 4A 2B 60 00 04 00 20 01 01 01",
+                "02 0E 50 49 08 F1 5B 2B 60 00 04 00 21 01 01 32",
+                "02 0E 50 49 08 F2 6D 2B 60 00 04 00 2A 01 01 00"
+            };
+            byte[] registers = { 0x20, 0x21, 0x2A };
+            byte[] expectedValues = { 1, 50, 0 };
+
+            // 接收器每次返回 64 字节；解析器必须在实际偏移 15 读取值，
+            // 不能把事务编号、尾部旧数据或十六进制显示字符串当成电量。
+            for (int index = 0; index < responses.Length; index++)
+            {
+                byte[] frame = new byte[64];
+                string[] tokens = responses[index].Split(' ');
+                for (int offset = 0; offset < tokens.Length; offset++)
+                {
+                    frame[offset] = Convert.ToByte(tokens[offset], 16);
+                }
+
+                byte value;
+                Assert(
+                    ChargingStatusMonitor.TryParse0550RegisterFrame(
+                        frame, frame.Length, registers[index], out value),
+                    "RC30-0380 响应未识别：寄存器 " + registers[index].ToString("X2"));
+                Assert(value == expectedValues[index], "RC30-0380 寄存器值解析错误");
+
+                // 截断到值字节之前必须失败，避免短帧被当成完整响应。
+                Assert(
+                    !ChargingStatusMonitor.TryParse0550RegisterFrame(
+                        frame, 15, registers[index], out value),
+                    "RC30-0380 截断响应不应被接受");
+            }
         }
 
         private static void TestBatterySmoother()

@@ -9,6 +9,9 @@ EQ、蓝牙管理、固件更新或其他耳机设置。
 
 ## 功能
 
+当前版本：**v1.3.0**。下载 Releases 中的 `BarracudaMeter-portable-x86.zip`，
+完整解压后双击 `Start-BarracudaMeter.cmd`。
+
 - Windows 系统托盘显示电量数字。
 - 左键状态浮窗显示连接、电量、充电状态和最后更新时间。
 - 右键菜单提供状态查看、立即刷新、低电量通知开关和退出。
@@ -39,7 +42,9 @@ EQ、蓝牙管理、固件更新或其他耳机设置。
 `0550` 支持基于
 [openbarracuda Issue #1](https://github.com/nanomad/openbarracuda/issues/1) 和
 [PR #2](https://github.com/nanomad/openbarracuda/pull/2) 中对 `RZ04-0443 / RC30-0403`
-的实机报告；Windows 版本仍需要在对应接收器上完成最终验证。
+的实机报告。2026-10-25，用户提供的 `RC30-0380` 接收器实测为
+`VID_1532&PID_0550`，连接、电量和充电状态查询成功，并已反馈程序运行成功。
+型号不是 USB PID，其他同名型号仍应以实际 VID/PID 和诊断结果为准。
 
 ## 电量百分比如何获取
 
@@ -74,6 +79,15 @@ EQ、蓝牙管理、固件更新或其他耳机设置。
 拔出、句柄异常和线程停止路径都会释放 HID 句柄并回到未知状态。
 
 ## 安装与使用
+
+### 未知接收器协议诊断
+
+对于尚未确认协议的接收器，可先退出正在运行的托盘程序，再在便携包中双击
+`Run-ReceiverProtocolTest.cmd`。工具会自动生成 `receiver-protocol-report.txt`，
+记录实际 VID/PID、HID 报告长度、0552/0550 只读查询帧和被动输入报告。
+将该文件发回后，才能依据真实字节判断是否需要新增协议解析；
+`PROTOCOL_TEST=PASS` 仅表示诊断文件生成成功，不表示设备协议已经支持。
+诊断入口已修复 CMD 编码和换行兼容性，并会等待程序结束后检查报告。
 
 解压后双击
 `Start-BarracudaMeter.cmd` 即可运行，不需要打开源码目录，也不需要安装 Visual Studio

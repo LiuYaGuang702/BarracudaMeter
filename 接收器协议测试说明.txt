@@ -1,0 +1,33 @@
+接收器协议诊断测试
+====================
+
+用途：
+这个测试用于分析尚未确认协议的 Razer 接收器。
+已有 RC30-0380 实机报告确认实际 PID 为 0550，可沿用现有 0550 协议路径。
+它会读取 VID/PID、HID 报告长度，并尝试两个已经确认过的只读协议布局。
+
+测试步骤：
+1. 先把接收器插入电脑，并保持耳机开机。
+2. 如果 BarracudaMeter 已经在运行，请先从托盘右键菜单退出，避免抢占 HID 响应。
+3. 双击 Run-ReceiverProtocolTest.cmd。
+4. 等待窗口出现 Report saved，随后会自动打开报告。测试期间不要拔出接收器。
+5. 把同目录下的 receiver-protocol-report.txt 发给项目维护者。
+
+安全说明：
+- CMD 入口使用纯英文 ASCII 和 Windows CRLF 换行；中文说明放在本文件，
+  避免不同 Windows 代码页把中文脚本误解析成命令。脚本会等待 EXE 结束再检查报告。
+- 测试只执行 Remote Mode 和电量/连接寄存器读取，用于探测协议。
+- 不执行配对、固件升级、音量修改或其他用户设置写入。
+- 报告只包含设备标识和 HID 原始字节，不包含 Windows 登录凭据。
+
+结果解释：
+- RECEIVER_PID：接收器实际 USB PID，最重要。
+- INPUT_REPORT_LENGTH / OUTPUT_REPORT_LENGTH：HID 报告长度。
+- LAYOUT_0552_REG_21=SUCCESS:xx：0552 兼容布局读到了电量寄存器。
+- LAYOUT_0550_REG_21=SUCCESS:xx：0550 布局读到了电量寄存器。
+- PASSIVE_XX_HEX：设备主动上报的原始 HID 输入帧，可用于分析新协议。
+- PROTOCOL_TEST=PASS 只表示报告成功生成，不代表协议已支持。
+
+如果测试窗口一闪而过：
+请从压缩包目录打开 PowerShell，运行：
+  .\BarracudaMeter.exe "--protocol-test-output=receiver-protocol-report.txt"

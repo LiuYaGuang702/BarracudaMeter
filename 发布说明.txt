@@ -1,4 +1,10 @@
-梭鱼 X 电量助手 · 便携版
+梭鱼 X 电量助手 v1.3.0 · 便携版
+
+本次更新（2026-10-25）
+- 不再以固定 PID 白名单阻止设备发现；未知协议保留接收器识别和诊断状态。
+- 新增 Run-ReceiverProtocolTest.cmd，自动生成 receiver-protocol-report.txt。
+- 修复 CMD 中文编码、换行和未等待 EXE 结束的问题，兼容中文和空格路径。
+- RC30-0380 实机报告确认使用 PID 0550 协议，并已反馈程序运行成功。
 
 使用方法
 1. 将整个文件夹解压到任意位置。
@@ -20,7 +26,8 @@
 - PID 0552 和 0550：当前已验证电量、充电和连接协议
 - 其他 PID：会尝试兼容协议；若协议不同会显示“接收器已识别”，并可通过诊断输出实际 PID
 
-0550 支持基于 openbarracuda 项目的公开 Issue/PR；首次使用建议运行程序目录中的设备诊断，
-确认输出的 RECEIVER_PID 为 0550 且电量读取正常。
+0550 支持基于 openbarracuda 项目的公开 Issue/PR 和用户实机报告。
+如需排查，请先退出托盘程序，再双击 Run-ReceiverProtocolTest.cmd，
+把 receiver-protocol-report.txt 发给维护者；报告生成成功不等于协议已支持。
 
 这是非官方工具，与 Razer Inc. 没有隶属或技术支持关系。

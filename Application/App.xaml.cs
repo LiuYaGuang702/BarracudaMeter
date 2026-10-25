@@ -60,6 +60,16 @@ namespace BarracudaXControl
                 return;
             }
 
+            string protocolTestPath = FindOutputArgument(
+                e.Args,
+                "--protocol-test-output=");
+            if (!string.IsNullOrEmpty(protocolTestPath))
+            {
+                SelfTests.RunProtocolDiagnostics(protocolTestPath);
+                Shutdown();
+                return;
+            }
+
             string audioDeviceTestPath = FindOutputArgument(
                 e.Args,
                 "--audio-device-test-output=");

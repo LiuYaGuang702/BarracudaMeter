@@ -18,7 +18,9 @@
  */
 
 using System;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
@@ -202,6 +204,146 @@ namespace BarracudaXControl
                 headsetConnected = value == 0x01;
                 return true;
             }
+        }
+
+        /// <summary>
+        /// 为未知型号接收器生成只读协议诊断报告。
+        ///
+        /// 报告包含实际 HID 属性、0552/0550 两种候选协议的发送与响应字节，以及
+        /// 查询后短时间内收到的被动输入报告。这样拿不到设备时，也可以根据朋友电脑
+        /// 上的真实数据判断它是否沿用现有协议，而不是凭型号名称猜测。
+        /// </summary>
+        internal static void WriteProtocolDiagnostics(string outputPath)
+        {
+            var lines = new StringBuilder();
+            lines.AppendLine("PROTOCOL_TEST_VERSION=1");
+            lines.AppendLine("TIMESTAMP_LOCAL=" + DateTime.Now.ToString("O"));
+            lines.AppendLine("VENDOR_ID=1532");
+            lines.AppendLine("TARGET_USAGE_PAGE=FF00");
+            lines.AppendLine("READ_ONLY_SCOPE=Remote Mode and register reads only");
+
+            HidDeviceInfo device = FindTargetCollection();
+            if (device == null)
+            {
+                lines.AppendLine("RECEIVER_FOUND=False");
+                lines.AppendLine("PROTOCOL_TEST=PASS");
+                lines.AppendLine("ERROR=没有找到 VID_1532 且 Usage Page 为 FF00 的 HID 接收器");
+                File.WriteAllText(outputPath, lines.ToString(), Encoding.UTF8);
+                return;
+            }
+
+            lines.AppendLine("RECEIVER_FOUND=True");
+            lines.AppendLine("RECEIVER_PID=" + device.ProductId.ToString("X4"));
+            lines.AppendLine("USAGE_PAGE=" + device.UsagePage.ToString("X4"));
+            lines.AppendLine("INPUT_REPORT_LENGTH=" + device.InputReportByteLength);
+            lines.AppendLine("OUTPUT_REPORT_LENGTH=" + device.OutputReportByteLength);
+
+            using (SafeFileHandle handle = OpenReadWriteHandle(device.DevicePath, true))
+            {
+                if (handle == null || handle.IsInvalid)
+                {
+                    lines.AppendLine("HANDLE_OPENED=False");
+                    lines.AppendLine("PROTOCOL_TEST=PASS");
+                    lines.AppendLine("ERROR=无法以只读诊断所需的读写句柄打开 HID 接口");
+                    File.WriteAllText(outputPath, lines.ToString(), Encoding.UTF8);
+                    return;
+                }
+
+                lines.AppendLine("HANDLE_OPENED=True");
+                Action<string, byte[]> trace = delegate(string label, byte[] data)
+                {
+                    lines.AppendLine(label + "_LENGTH=" + (data == null ? 0 : data.Length));
+                    lines.AppendLine(label + "_HEX=" + ToHex(data));
+                };
+
+                ProbeDiagnosticLayout(
+                    lines,
+                    handle,
+                    "0552",
+                    delegate(byte registerId, out byte value)
+                    {
+                        return TryRead0552Register(handle, registerId, out value, trace);
+                    });
+
+                ProbeDiagnosticLayout(
+                    lines,
+                    handle,
+                    "0550",
+                    delegate(byte registerId, out byte value)
+                    {
+                        return TryRead0550Register(handle, registerId, out value, trace);
+                    });
+
+                // 查询完成后继续被动读取几秒，记录设备主动上报的充电/连接帧。
+                DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+                int passiveIndex = 0;
+                while (DateTime.UtcNow < deadline && passiveIndex < 40)
+                {
+                    byte[] response = ReadQueryPacket(handle, 250);
+                    if (response == null)
+                    {
+                        continue;
+                    }
+
+                    passiveIndex++;
+                    trace("PASSIVE_" + passiveIndex.ToString("D2"), response);
+                }
+                lines.AppendLine("PASSIVE_REPORT_COUNT=" + passiveIndex);
+            }
+
+            lines.AppendLine("PROTOCOL_TEST=PASS");
+            File.WriteAllText(outputPath, lines.ToString(), Encoding.UTF8);
+        }
+
+        /// <summary>执行一种候选布局的三个只读寄存器探测，并记录成功值或错误。</summary>
+        private static void ProbeDiagnosticLayout(
+            StringBuilder lines,
+            SafeFileHandle handle,
+            string layoutName,
+            RegisterReader readRegister)
+        {
+            lines.AppendLine("LAYOUT_" + layoutName + "_START=True");
+            foreach (byte registerId in new[] { ConnectionRegister, BatteryRegister, ChargingRegister })
+            {
+                try
+                {
+                    byte value;
+                    bool success = readRegister(registerId, out value);
+                    lines.AppendLine(
+                        "LAYOUT_" + layoutName + "_REG_" + registerId.ToString("X2") +
+                        "=" + (success ? "SUCCESS:" + value.ToString("X2") : "NO_MATCH"));
+                }
+                catch (Exception ex)
+                {
+                    lines.AppendLine(
+                        "LAYOUT_" + layoutName + "_REG_" + registerId.ToString("X2") +
+                        "=ERROR:" + ex.GetType().Name + ":" + ex.Message);
+                }
+            }
+            lines.AppendLine("LAYOUT_" + layoutName + "_END=True");
+        }
+
+        /// <summary>表示一次寄存器读取，out 参数返回协议解析出的原始值。</summary>
+        private delegate bool RegisterReader(byte registerId, out byte value);
+
+        /// <summary>把原始 HID 字节转换成便于复制和比对的十六进制字符串。</summary>
+        private static string ToHex(byte[] data)
+        {
+            if (data == null || data.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            var builder = new StringBuilder(data.Length * 3);
+            for (int index = 0; index < data.Length; index++)
+            {
+                if (index > 0)
+                {
+                    builder.Append(' ');
+                }
+                builder.Append(data[index].ToString("X2"));
+            }
+            return builder.ToString();
         }
 
         /// <summary>
@@ -574,28 +716,52 @@ namespace BarracudaXControl
         private static bool TryRead0552Register(
             SafeFileHandle handle,
             byte registerId,
-            out byte value)
+            out byte value,
+            Action<string, byte[]> trace = null)
         {
             value = 0;
             DrainQueryInput(handle);
 
             uint transaction = 4;
-            if (!WriteQueryPacket(handle, BuildQueryPacket(0x0E, transaction++, 0x02, 0xE1, 0x01)))
+            byte[] remoteOn = BuildQueryPacket(0x0E, transaction++, 0x02, 0xE1, 0x01);
+            if (trace != null)
+            {
+                trace("WRITE_0552_REMOTE_ON", remoteOn);
+            }
+            if (!WriteQueryPacket(handle, remoteOn))
             {
                 return false;
             }
-            ReadQueryPacket(handle, 100);
+            byte[] remoteOnResponse = ReadQueryPacket(handle, 100);
+            if (trace != null && remoteOnResponse != null)
+            {
+                trace("READ_0552_REMOTE_ON", remoteOnResponse);
+            }
             DrainQueryInput(handle);
 
-            if (!WriteQueryPacket(handle, BuildQueryPacket(0x08, transaction + 1, 0x03, registerId)))
+            byte[] readRegister = BuildQueryPacket(0x08, transaction + 1, 0x03, registerId);
+            if (trace != null)
+            {
+                trace("WRITE_0552_REG_" + registerId.ToString("X2"), readRegister);
+            }
+            if (!WriteQueryPacket(handle, readRegister))
             {
                 return false;
             }
-            ReadQueryPacket(handle, 100);
+            byte[] readResponse = ReadQueryPacket(handle, 100);
+            if (trace != null && readResponse != null)
+            {
+                trace("READ_0552_REG_" + registerId.ToString("X2"), readResponse);
+            }
 
             try
             {
-                if (!WriteQueryPacket(handle, BuildQueryPacket(0x0E, transaction + 2, 0x02, 0xE1, 0x00)))
+                byte[] remoteOff = BuildQueryPacket(0x0E, transaction + 2, 0x02, 0xE1, 0x00);
+                if (trace != null)
+                {
+                    trace("WRITE_0552_REMOTE_OFF", remoteOff);
+                }
+                if (!WriteQueryPacket(handle, remoteOff))
                 {
                     return false;
                 }
@@ -604,6 +770,10 @@ namespace BarracudaXControl
                 while (DateTime.UtcNow < deadline)
                 {
                     byte[] response = ReadQueryPacket(handle, 100);
+                    if (trace != null && response != null)
+                    {
+                        trace("READ_0552_REG_" + registerId.ToString("X2") + "_LATE", response);
+                    }
                     if (TryParse0552RegisterFrame(
                         response,
                         response == null ? 0 : response.Length,
@@ -617,7 +787,12 @@ namespace BarracudaXControl
             finally
             {
                 // 即使响应失败也要尽力退出 Remote Mode，避免影响下一轮查询。
-                WriteQueryPacket(handle, BuildQueryPacket(0x0E, transaction + 3, 0x02, 0xE1, 0x00));
+                byte[] cleanup = BuildQueryPacket(0x0E, transaction + 3, 0x02, 0xE1, 0x00);
+                if (trace != null)
+                {
+                    trace("WRITE_0552_CLEANUP", cleanup);
+                }
+                WriteQueryPacket(handle, cleanup);
             }
 
             return false;
@@ -665,21 +840,36 @@ namespace BarracudaXControl
         private static bool TryRead0550Register(
             SafeFileHandle handle,
             byte registerId,
-            out byte value)
+            out byte value,
+            Action<string, byte[]> trace = null)
         {
             value = 0;
             try
             {
                 DrainQueryInput(handle);
 
-                if (!WriteQueryPacket(handle, Build0550RemoteModePacket(true)))
+                byte[] remoteOn = Build0550RemoteModePacket(true);
+                if (trace != null)
+                {
+                    trace("WRITE_0550_REMOTE_ON", remoteOn);
+                }
+                if (!WriteQueryPacket(handle, remoteOn))
                 {
                     return false;
                 }
-                ReadQueryPacket(handle, 100);
+                byte[] remoteOnResponse = ReadQueryPacket(handle, 100);
+                if (trace != null && remoteOnResponse != null)
+                {
+                    trace("READ_0550_REMOTE_ON", remoteOnResponse);
+                }
                 DrainQueryInput(handle);
 
-                if (!WriteQueryPacket(handle, Build0550ReadPacket(registerId)))
+                byte[] readRegister = Build0550ReadPacket(registerId);
+                if (trace != null)
+                {
+                    trace("WRITE_0550_REG_" + registerId.ToString("X2"), readRegister);
+                }
+                if (!WriteQueryPacket(handle, readRegister))
                 {
                     return false;
                 }
@@ -688,6 +878,10 @@ namespace BarracudaXControl
                 while (DateTime.UtcNow < deadline)
                 {
                     byte[] response = ReadQueryPacket(handle, 100);
+                    if (trace != null && response != null)
+                    {
+                        trace("READ_0550_REG_" + registerId.ToString("X2"), response);
+                    }
                     if (TryParse0550RegisterFrame(
                         response,
                         response == null ? 0 : response.Length,
@@ -704,8 +898,17 @@ namespace BarracudaXControl
             {
                 // 与 openbarracuda.close() 一样退出 Remote Mode；这是协议清理，
                 // 不是用户设置写入。
-                WriteQueryPacket(handle, Build0550RemoteModePacket(false));
-                ReadQueryPacket(handle, 50);
+                byte[] cleanup = Build0550RemoteModePacket(false);
+                if (trace != null)
+                {
+                    trace("WRITE_0550_REMOTE_OFF", cleanup);
+                }
+                WriteQueryPacket(handle, cleanup);
+                byte[] cleanupResponse = ReadQueryPacket(handle, 50);
+                if (trace != null && cleanupResponse != null)
+                {
+                    trace("READ_0550_REMOTE_OFF", cleanupResponse);
+                }
             }
         }
 

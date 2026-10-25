@@ -30,8 +30,19 @@ New-Item -ItemType Directory -Path $portable -Force | Out-Null
 
 Copy-Item -LiteralPath (Join-Path $compiled "BarracudaMeter.exe") -Destination $portable -Force
 Copy-Item -LiteralPath (Join-Path $compiled "AWToolLIB2.dll") -Destination $portable -Force
-Copy-Item -LiteralPath (Join-Path $projectRoot "Start-BarracudaMeter.cmd") -Destination $portable -Force
+# CMD 不受编辑器默认编码影响：入口只允许 ASCII，并在发布时统一为 Windows CRLF。
+# 中文使用说明单独保留在 TXT 中，避免旧版 CMD 按本机代码页误读 UTF-8 多字节字符。
+foreach ($launcher in @("Start-BarracudaMeter.cmd", "Run-ReceiverProtocolTest.cmd")) {
+    $sourceBytes = [IO.File]::ReadAllBytes((Join-Path $projectRoot $launcher))
+    if (@($sourceBytes | Where-Object { $_ -gt 127 }).Count -ne 0) {
+        throw "CMD launcher must contain ASCII only: $launcher"
+    }
+    $sourceText = [Text.Encoding]::ASCII.GetString($sourceBytes)
+    $windowsText = $sourceText -replace '\r?\n', "`r`n"
+    [IO.File]::WriteAllText((Join-Path $portable $launcher), $windowsText, [Text.Encoding]::ASCII)
+}
 Copy-Item -LiteralPath (Join-Path $projectRoot "发布说明.txt") -Destination $portable -Force
+Copy-Item -LiteralPath (Join-Path $projectRoot "接收器协议测试说明.txt") -Destination $portable -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot "LICENSE") -Destination $portable -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot "THIRD-PARTY-NOTICE.md") -Destination $portable -Force
 

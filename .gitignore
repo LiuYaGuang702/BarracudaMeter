@@ -13,6 +13,7 @@ ui-test*.png
 ui-run*.png
 *.png.result
 device-test*.txt
+receiver-protocol-report.txt
 
 # Per-user settings and editor files
 settings.json
