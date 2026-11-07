@@ -73,6 +73,7 @@
     <Compile Include="UI\TrayIconRenderer.cs" />
     <Compile Include="UI\ThemeHelper.cs" />
     <Compile Include="Protocol\ChargingStatusMonitor.cs" />
+    <Compile Include="Protocol\ReceiverProtocolSelector.cs" />
     <None Include="app.manifest" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />

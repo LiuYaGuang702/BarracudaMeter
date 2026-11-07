@@ -19,6 +19,8 @@ namespace BarracudaXControl
                 TestBatteryFrameParser();
                 Test0550RegisterParser();
                 Test0550ReceiverReport();
+                TestProtocolSelection();
+                Test054EProtocolFallback();
                 TestConnectionFallback();
                 TestBatteryRefreshFallback();
                 TestExclusiveQuery();
@@ -238,6 +240,205 @@ namespace BarracudaXControl
                     !ChargingStatusMonitor.TryParse0550RegisterFrame(
                         frame, 15, registers[index], out value),
                     "RC30-0380 截断响应不应被接受");
+            }
+        }
+
+        /// <summary>验证备用布局、按接口缓存、重试与有效值边界，不访问真实硬件。</summary>
+        private static void TestProtocolSelection()
+        {
+            var selector = new ReceiverProtocolSelector();
+            var calls = new List<ReceiverProtocolLayout>();
+            ReceiverProtocolSelector.LayoutReader only0550 =
+                delegate(ReceiverProtocolLayout layout, out int value)
+                {
+                    calls.Add(layout);
+                    value = 99;
+                    return layout == ReceiverProtocolLayout.Layout0550;
+                };
+            int percent;
+            // 不只测 054E：任意新 PID 都应能根据响应选择，而不是加另一张 PID 白名单。
+            foreach (ushort pid in new ushort[] { 0x054E, 0x7777 })
+            {
+                string path = "offline-device-" + pid;
+                calls.Clear();
+                Assert(selector.TryReadBattery(path, pid, only0550, out percent) && percent == 99,
+                    "未知 PID 应通过备用布局读取真实电量");
+                Assert(calls.Count == 2 && calls[0] == ReceiverProtocolLayout.Layout0552 &&
+                    calls[1] == ReceiverProtocolLayout.Layout0550, "必须按默认→备用顺序尝试");
+                calls.Clear();
+                Assert(selector.TryReadBattery(path, pid, only0550, out percent) && calls.Count == 1 &&
+                    calls[0] == ReceiverProtocolLayout.Layout0550, "必须复用已成功布局");
+            }
+
+            // 同 PID 不同接口不能互相污染；已知 0550/0552 的首选顺序仍保持不变。
+            foreach (ushort pid in new ushort[] { 0x0550, 0x0552, 0x054E })
+            {
+                calls.Clear();
+                Assert(selector.TryReadBattery("separate-interface-" + pid, pid,
+                    delegate(ReceiverProtocolLayout layout, out int value)
+                    {
+                        calls.Add(layout);
+                        value = 50;
+                        return true;
+                    }, out percent) && calls.Count == 1 && calls[0] == (pid == 0x0550
+                        ? ReceiverProtocolLayout.Layout0550 : ReceiverProtocolLayout.Layout0552),
+                    "接口缓存必须隔离，并保留已知设备的首选顺序");
+            }
+
+            // 缓存失效后可切换布局；两种均失败则清缓存，下轮重新从默认协议探测。
+            string cachedPath = "offline-device-" + (ushort)0x054E;
+            calls.Clear();
+            Assert(selector.TryReadBattery(cachedPath, 0x054E,
+                delegate(ReceiverProtocolLayout layout, out int value)
+                {
+                    calls.Add(layout);
+                    value = 88;
+                    return layout == ReceiverProtocolLayout.Layout0552;
+                }, out percent) && percent == 88 && calls.Count == 2 &&
+                calls[0] == ReceiverProtocolLayout.Layout0550, "缓存协议失败后须允许重新选择");
+            Assert(!selector.TryReadBattery(cachedPath, 0x054E,
+                delegate(ReceiverProtocolLayout layout, out int value) { value = 0; return false; },
+                out percent) && percent == -1, "无响应不得显示 0% 或旧电量");
+            calls.Clear();
+            Assert(selector.TryReadBattery(cachedPath, 0x054E, only0550, out percent) &&
+                calls[0] == ReceiverProtocolLayout.Layout0552, "双协议失败后必须清除缓存");
+
+            bool connected;
+            int connectionCalls = 0;
+            Assert(selector.TryReadConnection("confirmed-offline", 0x054E,
+                delegate(ReceiverProtocolLayout layout, out int value)
+                {
+                    connectionCalls++;
+                    value = 0;
+                    return true;
+                }, out connected) && !connected && connectionCalls == 1,
+                "有效离线不能触发备用协议并被误覆盖");
+            Assert(selector.TryReadConnection("invalid-first-state", 0x054E,
+                delegate(ReceiverProtocolLayout layout, out int value)
+                {
+                    value = layout == ReceiverProtocolLayout.Layout0552 ? 2 : 1;
+                    return true;
+                }, out connected) && connected, "非法连接值不能阻止备用布局");
+            Assert(!selector.TryReadConnection("invalid-both-states", 0x054E,
+                delegate(ReceiverProtocolLayout layout, out int value) { value = 2; return true; },
+                out connected) && !connected, "非法连接值不得变成在线或明确离线");
+
+            // 0% 和 100% 是有效电量，-1/101 等非法值即使读取器返回 true 也不能采纳。
+            foreach (int sample in new[] { -1, 0, 100, 101 })
+            {
+                bool valid = sample >= 0 && sample <= 100;
+                Assert(selector.TryReadBattery("range-" + sample, 0x054E,
+                    delegate(ReceiverProtocolLayout layout, out int value) { value = sample; return true; },
+                    out percent) == valid && percent == (valid ? sample : -1), "电量边界验证失败");
+            }
+        }
+
+        /// <summary>
+        /// 回放朋友2的 054E 响应，贯穿连接选择、共享协议缓存及正式后台刷新。
+        /// 只保留前16字节，避免把报告尾部设备数据或个人原始日志提交进源码。
+        /// </summary>
+        private static void Test054EProtocolFallback()
+        {
+            byte[] registers = { 0x20, 0x21, 0x2A };
+            string[] headers =
+            {
+                "02 0E 50 49 08 D9 0F 45 00 00 04 00 20 01 01 01",
+                "02 0E 50 49 08 DA 39 45 00 00 04 00 21 01 01 63",
+                "02 0E 50 49 08 DB 55 45 00 00 04 00 2A 01 01 00"
+            };
+            var frames = new Dictionary<byte, byte[]>();
+            for (int index = 0; index < headers.Length; index++)
+            {
+                byte[] frame = new byte[64];
+                string[] tokens = headers[index].Split(' ');
+                for (int offset = 0; offset < tokens.Length; offset++)
+                {
+                    frame[offset] = Convert.ToByte(tokens[offset], 16);
+                }
+                frames.Add(registers[index], frame);
+                byte parsed;
+                Assert(ChargingStatusMonitor.TryParse0550RegisterFrame(frame, 64, registers[index],
+                    out parsed) && parsed == (index == 0 ? 1 : index == 1 ? 99 : 0),
+                    "054E 实机报告解析失败");
+                Assert(!ChargingStatusMonitor.TryParse0550RegisterFrame(frame, 15, registers[index],
+                    out parsed), "054E 截断响应不能被接受");
+            }
+
+            string path = "offline-054e-" + Guid.NewGuid().ToString("N");
+            int wrongLayoutCalls = 0;
+            int batteryCalls = 0;
+            using (var monitor = new ChargingStatusMonitor())
+            using (var service = new BatteryMonitorService(
+                delegate
+                {
+                    return HeadsetConnectionProbe.Read(
+                        delegate { return new List<ushort> { 0x054E }; },
+                        delegate(ushort pid) { return new HeadsetLinkSnapshot { ReceiverConnected = true }; },
+                        delegate(ushort pid, out bool online)
+                        {
+                            return ChargingStatusMonitor.TryReadConnectionStatus(path, pid,
+                                delegate(ReceiverProtocolLayout layout, out int value)
+                                {
+                                    value = -1;
+                                    if (layout != ReceiverProtocolLayout.Layout0550)
+                                    {
+                                        wrongLayoutCalls++;
+                                        return false;
+                                    }
+                                    byte raw;
+                                    bool read = ChargingStatusMonitor.TryParse0550RegisterFrame(
+                                        frames[0x20], 64, 0x20, out raw);
+                                    value = raw;
+                                    return read;
+                                }, out online);
+                        });
+                },
+                delegate(ushort pid, out int percent)
+                {
+                    Assert(pid == 0x054E, "电量查询必须保留实际 PID，不能改成 0550");
+                    return monitor.TryReadBatteryPercent(path, pid,
+                        delegate(ReceiverProtocolLayout layout, out int value)
+                        {
+                            batteryCalls++;
+                            Assert(layout == ReceiverProtocolLayout.Layout0550,
+                                "电量必须复用连接确认的协议");
+                            byte raw;
+                            bool read = ChargingStatusMonitor.TryParse0550RegisterFrame(
+                                frames[0x21], 64, 0x21, out raw);
+                            value = raw;
+                            return read;
+                        }, out percent);
+                }))
+            {
+                MeterState state = RefreshForTest(service);
+                Assert(state.ReceiverConnected && state.HeadsetConnected && state.BatteryAvailable &&
+                    state.RawBatteryPercent == 99 && state.DisplayBatteryPercent == 99,
+                    "054E 应通过备用协议在正式刷新中显示99%");
+                Assert(wrongLayoutCalls == 1 && batteryCalls == 1,
+                    "首次允许默认协议失败，但电量阶段不得重复走错误布局");
+                Assert(RefreshForTest(service).RawBatteryPercent == 99 && wrongLayoutCalls == 1,
+                    "下一轮连接和电量都应复用已确认布局");
+            }
+
+            // DLL 可能直接报告在线，使原生连接探测没有机会建立缓存；这时电量入口
+            // 本身也必须能从默认布局兜底，而不能依赖“先运行过诊断工具”。
+            using (var monitor = new ChargingStatusMonitor())
+            {
+                int attempts = 0;
+                int percent;
+                Assert(monitor.TryReadBatteryPercent(path + "-cold", 0x054E,
+                    delegate(ReceiverProtocolLayout layout, out int value)
+                    {
+                        attempts++;
+                        value = -1;
+                        if (layout != ReceiverProtocolLayout.Layout0550) { return false; }
+                        byte raw;
+                        bool read = ChargingStatusMonitor.TryParse0550RegisterFrame(
+                            frames[0x21], 64, 0x21, out raw);
+                        value = raw;
+                        return read;
+                    }, out percent) && percent == 99 && attempts == 2,
+                    "未建立连接协议缓存时，电量入口也必须独立兜底");
             }
         }
 

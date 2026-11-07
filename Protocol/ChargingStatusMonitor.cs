@@ -66,6 +66,8 @@ namespace BarracudaXControl
     /// </summary>
     internal sealed class ChargingStatusMonitor : IDisposable
     {
+        // 连接为静态入口，电量和音频使用实例入口；按接口路径共享成功的协议选择。
+        private static readonly ReceiverProtocolSelector ProtocolSelector = new ReceiverProtocolSelector();
         // 这些标识来自用户这台接收器的实际 HID 枚举结果，不沿用 Chroma 版本的 PID。
         private const ushort TargetVendorId = 0x1532;
         private const ushort TargetUsagePage = 0xFF00;
@@ -202,8 +204,8 @@ namespace BarracudaXControl
         /// <summary>
         /// 按接收器实际 PID 尝试读取 2.4G 连接状态。
         ///
-        /// 0550 使用已验证的 openbarracuda 报告布局；其他 PID 先尝试与 0552
-        /// 相同的只读 PA 布局。若设备协议不同，调用方会得到“协议未识别”，
+        /// PID 仅决定初始顺序；优先协议失败后尝试另一已知布局，并复用成功结果。
+        /// 若设备协议不同，调用方会得到“协议未识别”，
         /// 而不是错误地得到“没有接收器”。
         /// </summary>
         internal static bool TryReadConnectionStatus(
@@ -224,23 +226,31 @@ namespace BarracudaXControl
                     return false;
                 }
 
-                byte value;
-                bool read = productId == 0x0550
-                    ? TryRead0550Register(handle, ConnectionRegister, out value)
-                    : TryRead0552Register(handle, ConnectionRegister, out value);
-                if (!read)
-                {
-                    return false;
-                }
-
-                // 只接受已知的 00/01 状态，不能把未知状态码伪装成明确离线。
-                if (value > 1)
-                {
-                    return false;
-                }
-                headsetConnected = value == 0x01;
-                return true;
+                return TryReadConnectionStatus(device.DevicePath, productId,
+                    delegate(ReceiverProtocolLayout layout, out int value)
+                    {
+                        byte raw;
+                        bool read = layout == ReceiverProtocolLayout.Layout0550
+                            ? TryRead0550Register(handle, ConnectionRegister, out raw)
+                            : TryRead0552Register(handle, ConnectionRegister, out raw);
+                        value = raw;
+                        return read;
+                    }, out headsetConnected);
             }
+        }
+
+        /// <summary>生产与离线回放共用选择入口，仅用读取器替换硬件边界。</summary>
+        internal static bool TryReadConnectionStatus(string devicePath, ushort productId,
+            ReceiverProtocolSelector.LayoutReader read, out bool connected)
+        {
+            return ProtocolSelector.TryReadConnection(devicePath, productId, read, out connected);
+        }
+
+        /// <summary>电量复用同一接口已确认的布局；失败后允许重新探测另一协议。</summary>
+        internal bool TryReadBatteryPercent(string devicePath, ushort productId,
+            ReceiverProtocolSelector.LayoutReader read, out int percent)
+        {
+            return ProtocolSelector.TryReadBattery(devicePath, productId, read, out percent);
         }
 
         /// <summary>
@@ -254,6 +264,7 @@ namespace BarracudaXControl
         {
             var lines = new StringBuilder();
             lines.AppendLine("PROTOCOL_TEST_VERSION=1");
+            lines.AppendLine("APP_VERSION=" + typeof(ChargingStatusMonitor).Assembly.GetName().Version);
             lines.AppendLine("TIMESTAMP_LOCAL=" + DateTime.Now.ToString("O"));
             lines.AppendLine("VENDOR_ID=1532");
             lines.AppendLine("TARGET_USAGE_PAGE=FF00");
@@ -680,8 +691,7 @@ namespace BarracudaXControl
         }
 
         /// <summary>
-        /// 执行 0552 的真实电量事务。接收器会把 0x21 响应挂起到下一次输出，
-        /// 因此必须在查询后发送 Remote Mode Off，再从输入流读取排队的 SOC 帧。
+        /// 找到目标接口后按有效响应选择协议，不能仅根据 PID 固定电量分支。
         /// </summary>
         private bool TryReadBatteryPercentCore(ushort productId, out int batteryPercent)
         {
@@ -693,19 +703,6 @@ namespace BarracudaXControl
                 return false;
             }
 
-            if (device.ProductId == 0x0550)
-            {
-                using (SafeFileHandle handle = OpenReadWriteHandle(device.DevicePath, true))
-                {
-                    if (handle == null || handle.IsInvalid)
-                    {
-                        return false;
-                    }
-
-                    return TryRead0550BatteryAndCharging(handle, out batteryPercent);
-                }
-            }
-
             using (SafeFileHandle handle = OpenReadWriteHandle(device.DevicePath, true))
             {
                 if (handle == null || handle.IsInvalid)
@@ -713,6 +710,23 @@ namespace BarracudaXControl
                     return false;
                 }
 
+                return TryReadBatteryPercent(device.DevicePath, device.ProductId,
+                    delegate(ReceiverProtocolLayout layout, out int percent)
+                    {
+                        return layout == ReceiverProtocolLayout.Layout0550
+                            ? TryRead0550BatteryAndCharging(handle, out percent)
+                            : TryRead0552Battery(handle, out percent);
+                    }, out batteryPercent);
+            }
+        }
+
+        /// <summary>保留 0552 查询后关闭 Remote Mode、再读取排队 SOC 响应的原有顺序。</summary>
+        private static bool TryRead0552Battery(SafeFileHandle handle, out int batteryPercent)
+        {
+            batteryPercent = -1;
+            bool remoteOffSent = false;
+            try
+            {
                 DrainQueryInput(handle);
 
                 uint transaction = 4;
@@ -738,6 +752,7 @@ namespace BarracudaXControl
                 {
                     return false;
                 }
+                remoteOffSent = true;
 
                 DateTime deadline = DateTime.UtcNow.AddMilliseconds(BatteryResponseWaitMilliseconds);
                 while (DateTime.UtcNow < deadline)
@@ -747,6 +762,16 @@ namespace BarracudaXControl
                     {
                         return true;
                     }
+                }
+            }
+
+            finally
+            {
+                // 默认布局中途失败时先尽力关闭临时路由，再尝试备用协议；成功路径
+                // 已经发送 Off 则不重复发送，以免改变原有 0552 查询时序。
+                if (!remoteOffSent)
+                {
+                    WriteQueryPacket(handle, BuildQueryPacket(0x0E, 8, 0x02, 0xE1, 0x00));
                 }
             }
 
@@ -767,42 +792,43 @@ namespace BarracudaXControl
             Action<string, byte[]> trace = null)
         {
             value = 0;
-            DrainQueryInput(handle);
-
             uint transaction = 4;
-            byte[] remoteOn = BuildQueryPacket(0x0E, transaction++, 0x02, 0xE1, 0x01);
-            if (trace != null)
-            {
-                trace("WRITE_0552_REMOTE_ON", remoteOn);
-            }
-            if (!WriteQueryPacket(handle, remoteOn))
-            {
-                return false;
-            }
-            byte[] remoteOnResponse = ReadQueryPacket(handle, 100);
-            if (trace != null && remoteOnResponse != null)
-            {
-                trace("READ_0552_REMOTE_ON", remoteOnResponse);
-            }
-            DrainQueryInput(handle);
-
-            byte[] readRegister = BuildQueryPacket(0x08, transaction + 1, 0x03, registerId);
-            if (trace != null)
-            {
-                trace("WRITE_0552_REG_" + registerId.ToString("X2"), readRegister);
-            }
-            if (!WriteQueryPacket(handle, readRegister))
-            {
-                return false;
-            }
-            byte[] readResponse = ReadQueryPacket(handle, 100);
-            if (trace != null && readResponse != null)
-            {
-                trace("READ_0552_REG_" + registerId.ToString("X2"), readResponse);
-            }
-
+            // 备用协议可能紧接着使用同一接口；所有提前退出都必须进入 finally 清理。
             try
             {
+                DrainQueryInput(handle);
+
+                byte[] remoteOn = BuildQueryPacket(0x0E, transaction++, 0x02, 0xE1, 0x01);
+                if (trace != null)
+                {
+                    trace("WRITE_0552_REMOTE_ON", remoteOn);
+                }
+                if (!WriteQueryPacket(handle, remoteOn))
+                {
+                    return false;
+                }
+                byte[] remoteOnResponse = ReadQueryPacket(handle, 100);
+                if (trace != null && remoteOnResponse != null)
+                {
+                    trace("READ_0552_REMOTE_ON", remoteOnResponse);
+                }
+                DrainQueryInput(handle);
+
+                byte[] readRegister = BuildQueryPacket(0x08, transaction + 1, 0x03, registerId);
+                if (trace != null)
+                {
+                    trace("WRITE_0552_REG_" + registerId.ToString("X2"), readRegister);
+                }
+                if (!WriteQueryPacket(handle, readRegister))
+                {
+                    return false;
+                }
+                byte[] readResponse = ReadQueryPacket(handle, 100);
+                if (trace != null && readResponse != null)
+                {
+                    trace("READ_0552_REG_" + registerId.ToString("X2"), readResponse);
+                }
+
                 byte[] remoteOff = BuildQueryPacket(0x0E, transaction + 2, 0x02, 0xE1, 0x00);
                 if (trace != null)
                 {
